@@ -242,18 +242,20 @@
       return !hasBetterChild;
     });
 
-    const trains = [];
-    const seenKeys = new Set();
+    // Kabin bilgisi içeren kartları önce işle
+    leafCards.sort((a, b) => b.cabins.length - a.cabins.length);
+
+    const trainsByKey = new Map();
 
     for (const card of leafCards) {
-      // Eğer kartta kabin okunamadıysa en fazla 2 üst ebeveyne kadar çıkıp (tek sefer sınırı içinde) kabin ara
+      // Eğer kartta kabin okunamadıysa en fazla 4 üst ebeveyne kadar çıkıp (tek sefer sınırı içinde) kabin ara
       let effectiveText = card.text;
       let effectiveCabins = card.cabins;
       if (effectiveCabins.length === 0) {
         let parent = card.el.parentElement;
-        for (let depth = 0; depth < 3 && parent; depth += 1) {
+        for (let depth = 0; depth < 4 && parent; depth += 1) {
           const pText = collectCardTextWithOptions(parent);
-          if (pText.length > 2200) break;
+          if (pText.length > 2600) break;
           const pCabins = parseCabinsFromText(pText);
           if (pCabins.length > 0) {
             effectiveText = pText;
@@ -267,14 +269,9 @@
       const departureTime = card.times[0];
       const arrivalTime = card.times[1];
       const trainName = extractTrainName(effectiveText);
-
       const dedupeKey = `${departureTime}|${arrivalTime}`;
-      if (seenKeys.has(dedupeKey)) {
-        continue;
-      }
-      seenKeys.add(dedupeKey);
 
-      trains.push({
+      const candidateTrain = {
         trainName,
         fromStation: context.fromStation || '',
         toStation: context.toStation || '',
@@ -284,8 +281,15 @@
         cabins: effectiveCabins,
         isSoldOut: effectiveCabins.length === 0 || effectiveCabins.every((c) => c.availableSeats <= 0),
         rawSnippet: effectiveText.replace(/\s+/g, ' ').trim().slice(0, 260)
-      });
+      };
+
+      const existing = trainsByKey.get(dedupeKey);
+      if (!existing || candidateTrain.cabins.length > existing.cabins.length) {
+        trainsByKey.set(dedupeKey, candidateTrain);
+      }
     }
+
+    const trains = Array.from(trainsByKey.values());
 
     return {
       status: 'OK',
@@ -410,8 +414,35 @@
     }
   }
 
-  async function expandAvailableTrainCardsIfNeeded() {
-    // Eğer sayfada zaten "Vagon tipini seçin" açıksa ve tüm kartlar okunabiliyorsa dokunma
+  function mergeTrainResults(targetMap, trains) {
+    for (const t of trains || []) {
+      const key = `${t.departureTime}|${t.arrivalTime}`;
+      const existing = targetMap.get(key);
+      if (!existing || (t.cabins?.length || 0) > (existing.cabins?.length || 0)) {
+        targetMap.set(key, t);
+      }
+    }
+  }
+
+  /**
+   * TCDD akordeon yapısında bir seferi açmak diğerini kapatabildiği için,
+   * boş koltuk gösteren her satırı tek tek açıp o an açıkken kabinlerini okur ve birleştirir.
+   */
+  async function expandAndReadTrains(context = {}) {
+    if (isCaptchaVisible()) {
+      return {
+        status: 'CAPTCHA_REQUIRED',
+        url: window.location.href,
+        trains: [],
+        message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+      };
+    }
+
+    const merged = new Map();
+    const initial = readTripsFromDom(context);
+    if (initial.status !== 'OK') return initial;
+    mergeTrainResults(merged, initial.trains);
+
     const headers = Array.from(document.querySelectorAll('button, [role="button"], .card-header, div')).filter(
       (el) => {
         if (!isElementVisible(el)) return false;
@@ -421,31 +452,57 @@
         if (!hasTimes) return false;
         const lower = t.toLocaleLowerCase('tr-TR');
         if (lower.includes('vagon tipini seçin')) return false;
-        // Sadece boş koltuk sayısı > 0 gösteren satır başlıklarını aç (ör. Bilet Ücreti ₺990,00 (9))
         const seatMatch = lower.match(/\((\d+)\)/);
         return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && lower.includes('bilet ücreti'));
       }
     );
 
-    // En iç satır başlıklarını seç
     const leafHeaders = headers.filter(
       (el) => !headers.some((other) => other !== el && el.contains(other))
     );
 
     for (const header of leafHeaders.slice(0, 12)) {
       if (isCaptchaVisible()) {
-        return 'CAPTCHA_REQUIRED';
+        return {
+          status: 'CAPTCHA_REQUIRED',
+          url: window.location.href,
+          trains: [],
+          message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+        };
       }
-      // Bu satırın kartı zaten açıksa tekrar tıklama
-      const cardRoot = header.closest('.card, .accordion-item, li, section') || header.parentElement;
-      if (cardRoot && (cardRoot.innerText || '').toLocaleLowerCase('tr-TR').includes('vagon tipini seçin')) {
-        continue;
-      }
+
+      const times = (header.innerText || '').match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g);
+      const key = times && times.length >= 2 ? `${times[0]}|${times[1]}` : null;
+      const alreadyRead = key && merged.get(key) && merged.get(key).cabins.length > 0;
+      if (alreadyRead) continue;
+
       header.click();
-      await sleep(300);
+      await sleep(350);
+
+      if (isCaptchaVisible()) {
+        return {
+          status: 'CAPTCHA_REQUIRED',
+          url: window.location.href,
+          trains: [],
+          message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+        };
+      }
+
+      const snapshot = readTripsFromDom(context);
+      mergeTrainResults(merged, snapshot.trains);
     }
 
-    return 'OK';
+    const finalTrains = Array.from(merged.values());
+    return {
+      status: 'OK',
+      url: window.location.href,
+      trains: finalTrains,
+      debugSample: finalTrains.length === 0 ? initial.debugSample : '',
+      message:
+        finalTrains.length > 0
+          ? `${finalTrains.length} sefer DOM üzerinden okundu.`
+          : initial.message
+    };
   }
 
   async function runUiSearch(route, travelDateIso) {
@@ -458,23 +515,12 @@
       };
     }
 
-    // Eğer sefer-listesi sayfasındaysak arama formu görünmüyorsa açık listedeki
-    // boş koltuk gösteren satırları açıp kabin detaylarını oku
     const fromInput = document.querySelector(
       'input#fromTrainInput, input[placeholder*="Nereden"], input[aria-label*="Nereden"]'
     );
 
     if (!fromInput || !isElementVisible(fromInput)) {
-      const expandStatus = await expandAvailableTrainCardsIfNeeded();
-      if (expandStatus === 'CAPTCHA_REQUIRED' || isCaptchaVisible()) {
-        return {
-          status: 'CAPTCHA_REQUIRED',
-          url: window.location.href,
-          trains: [],
-          message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
-        };
-      }
-      return readTripsFromDom({
+      return expandAndReadTrains({
         fromStation: route.fromStation,
         toStation: route.toStation,
         travelDate: travelDateIso
@@ -535,11 +581,15 @@
       });
 
       if (readResult.trains.length > 0) {
-        return readResult;
+        return expandAndReadTrains({
+          fromStation: route.fromStation,
+          toStation: route.toStation,
+          travelDate: travelDateIso
+        });
       }
     }
 
-    return readTripsFromDom({
+    return expandAndReadTrains({
       fromStation: route.fromStation,
       toStation: route.toStation,
       travelDate: travelDateIso
@@ -550,10 +600,20 @@
     if (!message || !message.type) return;
 
     if (message.type === 'READ_CURRENT_PAGE') {
-      const result = readTripsFromDom(message.context || {});
-      console.log('[TCDD Bilet Takip] Sayfa okuma sonucu:', result);
-      sendResponse(result);
-      return;
+      expandAndReadTrains(message.context || {})
+        .then((result) => {
+          console.log('[TCDD Bilet Takip] Sayfa okuma sonucu:', result);
+          sendResponse(result);
+        })
+        .catch((err) => {
+          sendResponse({
+            status: 'ERROR',
+            url: window.location.href,
+            trains: [],
+            message: err?.message || 'Sayfa okunurken hata oluştu.'
+          });
+        });
+      return true;
     }
 
     if (message.type === 'RUN_SEARCH') {
