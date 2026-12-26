@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TCDD Bilet Takip</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div>
+        <h1>🚆 TCDD Bilet Takip</h1>
+        <p class="subtitle">Normal Chrome sekmesinde müsaitlik takibi</p>
+      </div>
+      <span id="statusBadge" class="badge badge-idle">Durduruldu</span>
+    </header>
+
+    <section id="statusBox" class="status-box">
+      <div id="statusText" class="status-text">Takip durduruldu.</div>
+      <div id="lastCheckText" class="status-meta">Henüz kontrol yapılmadı</div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>1. Sayfa Okuma Doğrulaması</h2>
+        <button id="btnReadTab" type="button" class="btn btn-secondary btn-sm">Sekmeyi Oku</button>
+      </div>
+      <p class="hint">
+        Önce TCDD sekmesinde manuel arama yapıp sefer listesini açın, ardından <strong>Sekmeyi Oku</strong> ile eklentinin koltukları okuyabildiğini doğrulayın.
+      </p>
+      <div id="readPreview" class="preview hidden"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>2. Güzergâh ve Tarihler</h2>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>Kalkış İstasyonu</span>
+          <input id="fromStation" type="text" value="Ankara Gar" placeholder="Örn: Ankara Gar" />
+        </label>
+        <label class="field">
+          <span>Varış İstasyonu</span>
+          <input id="toStation" type="text" value="İstanbul(Söğütlüçeşme)" placeholder="Örn: İstanbul(Söğütlüçeşme)" />
+        </label>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>Başlangıç Tarihi</span>
+          <input id="startDateInput" type="date" />
+        </label>
+        <label class="field">
+          <span>Bitiş Tarihi</span>
+          <input id="endDateInput" type="date" />
+        </label>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>Yolcu Sayısı</span>
+          <input id="passengerCount" type="number" min="1" max="9" value="1" />
+        </label>
+        <div class="field">
+          <span>Vagon / Koltuk Tipleri (1 veya daha fazla)</span>
+          <div id="seatTypesGroup" class="checkbox-group">
+            <label class="checkbox-pill"><input type="checkbox" value="Ekonomi" checked /><span>Ekonomi</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="Business" /><span>Business</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="Örtülü Kuşetli" /><span>Örtülü Kuşetli</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="Yataklı" /><span>Yataklı</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="Pulman (2+1)" /><span>Pulman (2+1)</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="date-actions">
+        <button id="btnAddDateRange" type="button" class="btn btn-secondary btn-sm">+ Tarih Aralığını Ekle</button>
+        <button id="btnAddRoute" type="button" class="btn btn-primary btn-sm">Güzergâhı Listeye Ekle</button>
+      </div>
+
+      <div id="draftDates" class="chips"></div>
+      <div id="routesList" class="routes-list"></div>
+    </section>
+
+    <section class="card">
+      <h2>3. Kontrol ve Telegram Ayarları</h2>
+      <div class="form-grid">
+        <label class="field">
+          <span>Kontrol Aralığı</span>
+          <select id="intervalMinutes">
+            <option value="5">Her 5 dakikada bir</option>
+            <option value="10">Her 10 dakikada bir</option>
+            <option value="15">Her 15 dakikada bir</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Telegram Chat ID</span>
+          <input id="telegramChatId" type="text" placeholder="Örn: 123456789" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Telegram Bot Token</span>
+        <input id="telegramBotToken" type="password" placeholder="123456:ABC-DEF..." />
+      </label>
+
+      <label class="toggle-row">
+        <input id="notifyWhenEmpty" type="checkbox" checked />
+        <span>Boş koltuk bulunamadığında da Telegram'dan bilgi gönder</span>
+      </label>
+
+      <div class="inline-actions">
+        <button id="btnSaveSettings" type="button" class="btn btn-secondary btn-sm">Ayarları Kaydet</button>
+        <button id="btnTestTelegram" type="button" class="btn btn-secondary btn-sm">Telegram Test</button>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <button id="btnToggleMonitor" type="button" class="btn btn-success btn-full">Takibi Başlat</button>
+      <p class="footnote">
+        Alarm yalnızca Chrome açıkken çalışır. Cloudflare doğrulaması çıkarsa takip otomatik durur.
+      </p>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
