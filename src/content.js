@@ -419,67 +419,140 @@
     return null;
   }
 
+  function isCalendarOpen() {
+    const cells = document.querySelectorAll('td[data-date]');
+    for (const c of cells) {
+      if (isElementVisible(c)) return true;
+    }
+    return false;
+  }
+
+  async function waitForCalendarLoaded(maxWaitMs = 8000) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      if (isCaptchaVisible()) return 'CAPTCHA_REQUIRED';
+      const visibleCells = Array.from(document.querySelectorAll('td[data-date]')).filter(isElementVisible);
+      const loadingCells = visibleCells.filter((c) => c.classList.contains('loading'));
+      if (visibleCells.length > 0 && loadingCells.length === 0) {
+        return 'READY';
+      }
+      await sleep(250);
+    }
+    return 'TIMEOUT';
+  }
+
+  function findNextMonthButton() {
+    const direct = Array.from(
+      document.querySelectorAll(
+        'th.next, button.next, .next.available, [aria-label*="Sonraki"], [aria-label*="Next"], .calendar-next, .vc-arrow.is-right, .rightArrow, .nextMonth, .next-month'
+      )
+    ).find((btn) => isElementVisible(btn) && !isDisabledCalendarCell(btn));
+    if (direct) return direct;
+
+    // Açık takvim kapsayıcısının başlığındaki en sağdaki ok/butonu bul
+    const sampleCell = Array.from(document.querySelectorAll('td[data-date]')).find(isElementVisible);
+    if (!sampleCell) return null;
+
+    let container = sampleCell.closest('table')?.parentElement || sampleCell.parentElement;
+    for (let i = 0; i < 4 && container; i += 1) {
+      const headerButtons = Array.from(
+        container.querySelectorAll('button, th, a, span[role="button"], i, svg')
+      ).filter((el) => {
+        if (!isElementVisible(el)) return false;
+        const rect = el.getBoundingClientRect();
+        const cellRect = sampleCell.getBoundingClientRect();
+        // Takvim başlığında (ilk gün hücresinin üstünde) ve küçük ikon/buton boyutunda olmalı
+        if (rect.top >= cellRect.top || rect.width > 60 || rect.height > 60) return false;
+        const t = (el.innerText || '').trim();
+        return t === '>' || t === '›' || t === '»' || t === '' || /next|sonraki|right/i.test(el.className?.toString() || '');
+      });
+
+      if (headerButtons.length > 0) {
+        // En sağdaki başlık butonunu seç (sağ ok = sonraki ay)
+        headerButtons.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
+        return headerButtons[0];
+      }
+      container = container.parentElement;
+    }
+
+    return null;
+  }
+
   async function selectDate(travelDateIso) {
     if (!travelDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(travelDateIso)) {
       return 'DATE_NOT_FOUND';
     }
 
-    const wrapper = document.querySelector(
-      '.datePickerInput.departureDate, .departureDate, input[placeholder*="Gidiş"], input[aria-label*="Gidiş"]'
-    );
-    if (wrapper && isElementVisible(wrapper)) {
-      dispatchRealClick(wrapper);
-      const innerInput = wrapper.querySelector('input');
-      if (innerInput && isElementVisible(innerInput)) {
-        innerInput.focus();
-        dispatchRealClick(innerInput);
+    // Takvim zaten açık değilse wrapper'a SADECE 1 KERE tıkla (ikinci tıklama takvimi kapatır!)
+    if (!isCalendarOpen()) {
+      const wrapper = document.querySelector(
+        '.datePickerInput.departureDate, .departureDate, input[placeholder*="Gidiş"], input[aria-label*="Gidiş"]'
+      );
+      if (wrapper && isElementVisible(wrapper)) {
+        wrapper.click();
+        await sleep(500);
       }
-      await sleep(700);
     }
 
     if (isCaptchaVisible()) {
       return 'CAPTCHA_REQUIRED';
     }
 
-    // Hedef tarih başka bir aydaysa (ör. Ocak) takvimde en fazla 6 ay ileri git
+    // Takvim açıldığında TCDD hücreleri 1-5 sn boyunca class="loading" aria-disabled="true" tutar; bitmesini bekle
+    const loadStatus = await waitForCalendarLoaded(9000);
+    if (loadStatus === 'CAPTCHA_REQUIRED') {
+      return 'CAPTCHA_REQUIRED';
+    }
+
+    // Hedef tarih başka bir aydaysa (ör. Ocak 2027) takvimde en fazla 6 ay ileri git
     for (let step = 0; step < 6; step += 1) {
       if (isCaptchaVisible()) {
         return 'CAPTCHA_REQUIRED';
       }
 
-      const cell = findCalendarDayCell(travelDateIso);
-      if (cell) {
-        const innerTarget = cell.querySelector('span, button, a, div');
-        if (innerTarget && isElementVisible(innerTarget)) {
-          dispatchRealClick(innerTarget);
-        }
-        dispatchRealClick(cell);
-        await sleep(500);
+      // Önce bu ayda hedef data-date var mı bak (loading/disabled ayrımıyla)
+      const exactMatches = Array.from(
+        document.querySelectorAll(`td[data-date="${travelDateIso}"]`)
+      ).filter(isElementVisible);
 
-        // Bazı takvimlerde "Uygula" / "Tamam" butonu varsa tıkla
-        const applyBtn = Array.from(document.querySelectorAll('.daterangepicker button, .datepicker button, button')).find(
-          (b) => isElementVisible(b) && /^(uygula|tamam|apply)$/i.test((b.innerText || '').trim())
-        );
-        if (applyBtn) {
-          dispatchRealClick(applyBtn);
-          await sleep(300);
+      if (exactMatches.length > 0) {
+        // Eğer hâlâ loading ise bitmesini bekle
+        if (exactMatches.some((c) => c.classList.contains('loading'))) {
+          const waitRes = await waitForCalendarLoaded(6000);
+          if (waitRes === 'CAPTCHA_REQUIRED') return 'CAPTCHA_REQUIRED';
         }
 
+        const enabledExact = exactMatches.find((c) => !isDisabledCalendarCell(c));
+        if (enabledExact) {
+          enabledExact.click();
+          await sleep(450);
+          return 'OK';
+        }
+
+        // Hücre bu ayda görünüyor ama loading bittiği halde aria-disabled="true" -> satışa kapalı
+        return 'DATE_NOT_FOUND';
+      }
+
+      // Fallback: aria-label veya ay/yıl başlığı eşleşmesi
+      const fallbackCell = findCalendarDayCell(travelDateIso);
+      if (fallbackCell) {
+        fallbackCell.click();
+        await sleep(450);
         return 'OK';
       }
 
-      const nextMonthBtn = Array.from(
-        document.querySelectorAll(
-          'th.next, button.next, .next.available, [aria-label*="Sonraki"], [aria-label*="Next"], .calendar-next, .vc-arrow.is-right'
-        )
-      ).find((btn) => isElementVisible(btn) && !isDisabledCalendarCell(btn));
-
+      const nextMonthBtn = findNextMonthButton();
       if (!nextMonthBtn) {
         break;
       }
 
-      dispatchRealClick(nextMonthBtn);
+      nextMonthBtn.click();
       await sleep(500);
+
+      const nextLoad = await waitForCalendarLoaded(7000);
+      if (nextLoad === 'CAPTCHA_REQUIRED') {
+        return 'CAPTCHA_REQUIRED';
+      }
     }
 
     return 'DATE_NOT_FOUND';
