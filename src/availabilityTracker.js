@@ -68,6 +68,7 @@ export function cabinMatchesSeatType(cabin, seatType) {
 export function evaluateAvailability(previousState, route, travelDate, trains) {
   const nextState = { ...(previousState || {}) };
   const newlyAvailable = [];
+  const availableMatches = [];
   const passengerCount = Math.max(1, Number(route.passengerCount) || 1);
   const targetSeatTypes =
     Array.isArray(route.seatTypes) && route.seatTypes.length > 0
@@ -75,6 +76,7 @@ export function evaluateAvailability(previousState, route, travelDate, trains) {
       : [route.seatType || 'Ekonomi'];
 
   const seenKeysInThisScan = new Set();
+  let matchingTotalSeats = 0;
 
   for (const train of trains) {
     for (const seatType of targetSeatTypes) {
@@ -94,8 +96,9 @@ export function evaluateAvailability(previousState, route, travelDate, trains) {
       seenKeysInThisScan.add(key);
       const wasAvailable = Boolean(nextState[key]);
 
-      if (isNowAvailable && !wasAvailable) {
-        newlyAvailable.push({
+      if (isNowAvailable) {
+        matchingTotalSeats += totalSeats;
+        const matchObj = {
           fromStation: route.fromStation,
           toStation: route.toStation,
           travelDate,
@@ -104,7 +107,12 @@ export function evaluateAvailability(previousState, route, travelDate, trains) {
           arrivalTime: train.arrivalTime,
           seatType,
           availableSeats: totalSeats
-        });
+        };
+        availableMatches.push(matchObj);
+
+        if (!wasAvailable) {
+          newlyAvailable.push(matchObj);
+        }
       }
 
       nextState[key] = isNowAvailable;
@@ -122,5 +130,5 @@ export function evaluateAvailability(previousState, route, travelDate, trains) {
     }
   }
 
-  return { nextState, newlyAvailable };
+  return { nextState, newlyAvailable, availableMatches, matchingTotalSeats };
 }

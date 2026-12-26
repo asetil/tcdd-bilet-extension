@@ -10,6 +10,43 @@ function formatDateTr(isoDate) {
   return `${day}.${month}.${year}`;
 }
 
+export function formatRouteSummaryAlert(routeSummary) {
+  const seatTypesText =
+    Array.isArray(routeSummary.seatTypes) && routeSummary.seatTypes.length > 0
+      ? routeSummary.seatTypes.join(', ')
+      : 'Ekonomi';
+
+  const lines = [
+    '🚆 TCDD BİLET ALARMI',
+    '',
+    `${routeSummary.fromStation} → ${routeSummary.toStation}`,
+    `Koltuk tipi: ${seatTypesText} (${routeSummary.passengerCount || 1} yolcu)`,
+    ''
+  ];
+
+  for (const day of routeSummary.dates || []) {
+    const dateText = formatDateTr(day.date);
+    if (day.status === 'mismatch' || day.status === 'error') {
+      lines.push(`${dateText} : kontrol edilemedi`);
+      continue;
+    }
+
+    if (day.availableSeats > 0) {
+      const trainTimes = (day.matches || [])
+        .slice(0, 4)
+        .map((m) => `${m.departureTime} (${m.availableSeats})`)
+        .join(', ');
+      const detail = trainTimes ? ` [${trainTimes}]` : '';
+      lines.push(`${dateText} : ${day.availableSeats} koltuk var${detail}`);
+    } else {
+      lines.push(`${dateText} : koltuk yok`);
+    }
+  }
+
+  lines.push('', 'TCDD Bilet:', 'https://ebilet.tcddtasimacilik.gov.tr/');
+  return lines.join('\n');
+}
+
 export function formatTicketAlertMessage(match) {
   const dateText = formatDateTr(match.travelDate);
   const seatCountText =

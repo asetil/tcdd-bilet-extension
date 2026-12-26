@@ -2,6 +2,7 @@ const el = {
   statusBadge: document.getElementById('statusBadge'),
   statusText: document.getElementById('statusText'),
   lastCheckText: document.getElementById('lastCheckText'),
+  summaryBox: document.getElementById('summaryBox'),
   btnReadTab: document.getElementById('btnReadTab'),
   readPreview: document.getElementById('readPreview'),
   fromStation: document.getElementById('fromStation'),
@@ -17,7 +18,6 @@ const el = {
   intervalMinutes: document.getElementById('intervalMinutes'),
   telegramChatId: document.getElementById('telegramChatId'),
   telegramBotToken: document.getElementById('telegramBotToken'),
-  notifyWhenEmpty: document.getElementById('notifyWhenEmpty'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
   btnTestTelegram: document.getElementById('btnTestTelegram'),
   btnToggleMonitor: document.getElementById('btnToggleMonitor')
@@ -85,6 +85,53 @@ function renderStatus() {
   } else {
     el.btnToggleMonitor.textContent = 'Takibi Başlat';
     el.btnToggleMonitor.className = 'btn btn-success btn-full';
+  }
+
+  renderSummaries();
+}
+
+function renderSummaries() {
+  const summaries = Array.isArray(state.lastSummaries) ? state.lastSummaries : [];
+  el.summaryBox.innerHTML = '';
+
+  if (summaries.length === 0) {
+    el.summaryBox.classList.add('hidden');
+    return;
+  }
+
+  el.summaryBox.classList.remove('hidden');
+
+  for (const routeSum of summaries) {
+    const block = document.createElement('div');
+    block.className = 'summary-route';
+
+    const title = document.createElement('div');
+    title.className = 'summary-route-title';
+    title.textContent = `${routeSum.fromStation} → ${routeSum.toStation}`;
+    block.appendChild(title);
+
+    for (const day of routeSum.dates || []) {
+      const row = document.createElement('div');
+      const dateStr = formatDateTr(day.date);
+
+      if (day.status === 'captcha') {
+        row.className = 'summary-line summary-line-warn';
+        row.textContent = `${dateStr} : doğrulama gerekli`;
+      } else if (day.status === 'mismatch' || day.status === 'error') {
+        row.className = 'summary-line summary-line-warn';
+        row.textContent = `${dateStr} : kontrol edilemedi`;
+      } else if (day.availableSeats > 0) {
+        row.className = 'summary-line summary-line-avail';
+        row.textContent = `${dateStr} : ${day.availableSeats} koltuk var`;
+      } else {
+        row.className = 'summary-line summary-line-empty';
+        row.textContent = `${dateStr} : koltuk yok`;
+      }
+
+      block.appendChild(row);
+    }
+
+    el.summaryBox.appendChild(block);
   }
 }
 
@@ -158,7 +205,7 @@ async function persistConfig() {
   config.intervalMinutes = Number(el.intervalMinutes.value) || 5;
   config.telegramBotToken = el.telegramBotToken.value.trim();
   config.telegramChatId = el.telegramChatId.value.trim();
-  config.notifyWhenEmpty = Boolean(el.notifyWhenEmpty.checked);
+  config.notifyWhenEmpty = false;
   await sendMessage({ type: 'SAVE_CONFIG', config });
 }
 
@@ -173,7 +220,6 @@ async function refreshAll() {
   el.intervalMinutes.value = String(config.intervalMinutes || 5);
   el.telegramBotToken.value = config.telegramBotToken || '';
   el.telegramChatId.value = config.telegramChatId || '';
-  el.notifyWhenEmpty.checked = config.notifyWhenEmpty !== false;
 
   renderStatus();
   renderRoutes();

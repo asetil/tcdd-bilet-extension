@@ -128,9 +128,9 @@
 
       if (!matched) continue;
 
-      // Bu kabin kutusunun takip eden en fazla 3 satırına bak (ör: EKONOMİ / ₺990,00 / (7) veya BUSİNESS / DOLU)
+      // Bu kabin kutusunun takip eden en fazla 4 satırına bak (ör: EKONOMİ / ₺990,00 / (7) veya BUSİNESS / DOLU)
       const lookahead = [lineLower];
-      for (let step = 1 + consumedLines; step <= 3 + consumedLines && i + step < lines.length; step += 1) {
+      for (let step = 1 + consumedLines; step <= 4 + consumedLines && i + step < lines.length; step += 1) {
         const cand = lines[i + step].toLocaleLowerCase('tr-TR');
         // Başka bir kabin başlığına denk geldiysek dur
         if (detectCabinKeyword(cand) || (cand === 'tekerlekli' && (lines[i + step + 1] || '').toLocaleLowerCase('tr-TR').includes('sandalye'))) {
@@ -213,7 +213,7 @@
       if (!isElementVisible(el)) continue;
 
       const text = collectCardTextWithOptions(el);
-      if (!text || text.length < 30 || text.length > 2200) continue;
+      if (!text || text.length < 30 || text.length > 4500) continue;
 
       const times = text.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g);
       if (!times || times.length < 2) continue;
@@ -255,7 +255,7 @@
         let parent = card.el.parentElement;
         for (let depth = 0; depth < 4 && parent; depth += 1) {
           const pText = collectCardTextWithOptions(parent);
-          if (pText.length > 2600) break;
+          if (pText.length > 5000) break;
           const pCabins = parseCabinsFromText(pText);
           if (pCabins.length > 0) {
             effectiveText = pText;
@@ -414,6 +414,113 @@
     }
   }
 
+  const TR_MONTHS_SHORT = ['oca', 'şub', 'mar', 'nis', 'may', 'haz', 'tem', 'ağu', 'eyl', 'eki', 'kas', 'ara'];
+  const TR_MONTHS_FULL = [
+    'ocak', 'şubat', 'mart', 'nisan', 'mayıs', 'haziran',
+    'temmuz', 'ağustos', 'eylül', 'ekim', 'kasım', 'aralık'
+  ];
+
+  function isoToTrDate(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+    const [y, m, d] = iso.split('-');
+    return `${d}.${m}.${y}`;
+  }
+
+  /**
+   * Açık /sefer-listesi sayfasındaki sefer kartlarından aktif tarihi (yyyy-MM-dd) okur.
+   */
+  function detectPageDateIso() {
+    const bodyText = document.body?.innerText || '';
+    const matches = bodyText.match(/\b(\d{2})\.(\d{2})\.(\d{4})\b/g);
+    if (!matches || matches.length === 0) return null;
+
+    // En sık geçen dd.MM.yyyy tarihini al (sefer kartlarında her satırda kalkış/varış tarihi yazar)
+    const counts = new Map();
+    for (const m of matches) {
+      counts.set(m, (counts.get(m) || 0) + 1);
+    }
+    let best = null;
+    let bestCount = 0;
+    for (const [dateStr, count] of counts.entries()) {
+      if (count > bestCount) {
+        best = dateStr;
+        bestCount = count;
+      }
+    }
+    if (!best) return null;
+    const [d, m, y] = best.split('.');
+    return `${y}-${m}-${d}`;
+  }
+
+  function hasNoTripsMessage() {
+    const lower = (document.body?.innerText || '').toLocaleLowerCase('tr-TR');
+    return (
+      lower.includes('sefer bulunamadı') ||
+      lower.includes('uygun sefer bulunamadı') ||
+      lower.includes('sefer bulunmamaktadır') ||
+      lower.includes('kayıt bulunamadı')
+    );
+  }
+
+  function normalizeStationKeyword(name) {
+    return String(name || '')
+      .toLocaleLowerCase('tr-TR')
+      .replace(/\(.*?\)/g, ' ')
+      .replace(/\bgar\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function pageMatchesRoute(route) {
+    const bodyLower = (document.body?.innerText || '').toLocaleLowerCase('tr-TR');
+    const fromKey = normalizeStationKeyword(route?.fromStation);
+    const toKey = normalizeStationKeyword(route?.toStation);
+    if (!fromKey || !toKey) return true;
+    return bodyLower.includes(fromKey) && bodyLower.includes(toKey);
+  }
+
+  /**
+   * /sefer-listesi üstündeki tarih sekmelerinde (ör. "28 Ara", "28.12.2026") hedef tarih varsa tıklar.
+   */
+  async function tryClickDateStrip(travelDateIso) {
+    if (!travelDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(travelDateIso)) return false;
+    const [y, m, d] = travelDateIso.split('-');
+    const dayNum = parseInt(d, 10);
+    const monthIdx = parseInt(m, 10) - 1;
+    const trDate = `${d}.${m}.${y}`;
+    const shortLabel = `${dayNum} ${TR_MONTHS_SHORT[monthIdx] || ''}`;
+    const fullLabel = `${dayNum} ${TR_MONTHS_FULL[monthIdx] || ''}`;
+
+    const candidates = Array.from(document.querySelectorAll('button, a, [role="tab"], [role="button"], li, div')).filter(
+      (el) => {
+        if (!isElementVisible(el)) return false;
+        const text = (el.innerText || '').trim();
+        if (!text || text.length > 45) return false;
+        const lower = text.toLocaleLowerCase('tr-TR');
+        return (
+          lower.includes(trDate) ||
+          lower.includes(fullLabel) ||
+          new RegExp(`\\b0?${dayNum}\\s+${TR_MONTHS_SHORT[monthIdx]}\\b`).test(lower)
+        );
+      }
+    );
+
+    const leaf = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other)));
+    const target = leaf[0];
+    if (!target) return false;
+
+    target.click();
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      await sleep(450);
+      if (isCaptchaVisible()) return 'CAPTCHA_REQUIRED';
+      if (detectPageDateIso() === travelDateIso || hasNoTripsMessage()) {
+        return true;
+      }
+    }
+    return detectPageDateIso() === travelDateIso;
+  }
+
   function mergeTrainResults(targetMap, trains) {
     for (const t of trains || []) {
       const key = `${t.departureTime}|${t.arrivalTime}`;
@@ -447,13 +554,13 @@
       (el) => {
         if (!isElementVisible(el)) return false;
         const t = (el.innerText || '').trim();
-        if (t.length < 30 || t.length > 350) return false;
+        if (t.length < 30 || t.length > 400) return false;
         const hasTimes = (t.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || []).length >= 2;
         if (!hasTimes) return false;
         const lower = t.toLocaleLowerCase('tr-TR');
         if (lower.includes('vagon tipini seçin')) return false;
         const seatMatch = lower.match(/\((\d+)\)/);
-        return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && lower.includes('bilet ücreti'));
+        return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && (lower.includes('bilet ücreti') || lower.includes('₺')));
       }
     );
 
@@ -461,7 +568,7 @@
       (el) => !headers.some((other) => other !== el && el.contains(other))
     );
 
-    for (const header of leafHeaders.slice(0, 12)) {
+    for (const header of leafHeaders.slice(0, 15)) {
       if (isCaptchaVisible()) {
         return {
           status: 'CAPTCHA_REQUIRED',
@@ -476,26 +583,58 @@
       const alreadyRead = key && merged.get(key) && merged.get(key).cabins.length > 0;
       if (alreadyRead) continue;
 
-      header.click();
-      await sleep(350);
+      // Satır içinde doğrudan tıklanabilir akordeon butonu varsa ona, yoksa satır başlığına tıkla
+      const clickTarget =
+        header.querySelector('button[data-bs-toggle="collapse"], .accordion-button, button, [role="button"]') ||
+        header;
+      clickTarget.click();
 
-      if (isCaptchaVisible()) {
-        return {
-          status: 'CAPTCHA_REQUIRED',
-          url: window.location.href,
-          trains: [],
-          message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
-        };
+      // Panelin DOM'a render olmasını 150ms aralıklarla en fazla 1500ms bekle
+      const waitDeadline = Date.now() + 1500;
+      let readThisRow = false;
+      while (Date.now() < waitDeadline) {
+        await sleep(200);
+        if (isCaptchaVisible()) {
+          return {
+            status: 'CAPTCHA_REQUIRED',
+            url: window.location.href,
+            trains: [],
+            message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+          };
+        }
+
+        const snapshot = readTripsFromDom(context);
+        mergeTrainResults(merged, snapshot.trains);
+        if (key && merged.get(key) && merged.get(key).cabins.length > 0) {
+          readThisRow = true;
+          break;
+        }
       }
 
-      const snapshot = readTripsFromDom(context);
-      mergeTrainResults(merged, snapshot.trains);
+      // İlk tıklama açmadıysa header'ın kendisine doğrudan tıkla
+      if (!readThisRow && clickTarget !== header) {
+        header.click();
+        await sleep(600);
+        if (isCaptchaVisible()) {
+          return {
+            status: 'CAPTCHA_REQUIRED',
+            url: window.location.href,
+            trains: [],
+            message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+          };
+        }
+        const snapshot = readTripsFromDom(context);
+        mergeTrainResults(merged, snapshot.trains);
+      }
     }
 
     const finalTrains = Array.from(merged.values());
+    const detectedDate = detectPageDateIso();
+
     return {
       status: 'OK',
       url: window.location.href,
+      detectedDate,
       trains: finalTrains,
       debugSample: finalTrains.length === 0 ? initial.debugSample : '',
       message:
@@ -519,12 +658,57 @@
       'input#fromTrainInput, input[placeholder*="Nereden"], input[aria-label*="Nereden"]'
     );
 
+    // /sefer-listesi sayfasındaysak (ana sayfa formu görünmüyorsa):
     if (!fromInput || !isElementVisible(fromInput)) {
-      return expandAndReadTrains({
-        fromStation: route.fromStation,
-        toStation: route.toStation,
-        travelDate: travelDateIso
-      });
+      const sameRoute = pageMatchesRoute(route);
+      const currentPageDate = detectPageDateIso();
+
+      // Zaten doğru güzergâh ve doğru tarihteysek direkt oku
+      if (sameRoute && currentPageDate === travelDateIso) {
+        return expandAndReadTrains({
+          fromStation: route.fromStation,
+          toStation: route.toStation,
+          travelDate: travelDateIso
+        });
+      }
+
+      // Aynı güzergâhtayız ama farklı tarih isteniyorsa önce üstteki tarih şeridini dene
+      if (sameRoute) {
+        const stripRes = await tryClickDateStrip(travelDateIso);
+        if (stripRes === 'CAPTCHA_REQUIRED') {
+          return {
+            status: 'CAPTCHA_REQUIRED',
+            url: window.location.href,
+            trains: [],
+            message: 'Tarih değiştirilirken Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+          };
+        }
+
+        if (stripRes === true) {
+          if (hasNoTripsMessage()) {
+            return {
+              status: 'OK',
+              url: window.location.href,
+              detectedDate: travelDateIso,
+              trains: [],
+              message: `${isoToTrDate(travelDateIso)} için sefer bulunamadı.`
+            };
+          }
+          return expandAndReadTrains({
+            fromStation: route.fromStation,
+            toStation: route.toStation,
+            travelDate: travelDateIso
+          });
+        }
+      }
+
+      // Tarih şeridiyle geçilemedi veya güzergâh farklı: Service Worker'dan ana sayfaya dönmesini iste
+      return {
+        status: 'NEEDS_HOME_NAVIGATION',
+        url: window.location.href,
+        trains: [],
+        message: `${isoToTrDate(travelDateIso)} tarihini sorgulamak için ana sayfaya dönülüyor.`
+      };
     }
 
     await selectStationInput(true, route.fromStation);
@@ -540,6 +724,14 @@
     const dateStatus = await selectDate(travelDateIso);
     if (dateStatus === 'CAPTCHA_REQUIRED' || isCaptchaVisible()) {
       return { status: 'CAPTCHA_REQUIRED', url: window.location.href, trains: [], message: 'Doğrulama gerekli.' };
+    }
+    if (dateStatus === 'DATE_NOT_FOUND') {
+      return {
+        status: 'DATE_MISMATCH',
+        url: window.location.href,
+        trains: [],
+        message: `${isoToTrDate(travelDateIso)} tarihi TCDD takviminde seçilemedi (henüz satışa açılmamış olabilir).`
+      };
     }
 
     await selectPassengerCount(route.passengerCount);
@@ -574,26 +766,51 @@
         };
       }
 
-      const readResult = readTripsFromDom({
-        fromStation: route.fromStation,
-        toStation: route.toStation,
-        travelDate: travelDateIso
-      });
+      if (hasNoTripsMessage()) {
+        return {
+          status: 'OK',
+          url: window.location.href,
+          detectedDate: travelDateIso,
+          trains: [],
+          message: `${isoToTrDate(travelDateIso)} için sefer bulunamadı.`
+        };
+      }
 
-      if (readResult.trains.length > 0) {
-        return expandAndReadTrains({
+      const detectedDate = detectPageDateIso();
+      if (detectedDate === travelDateIso) {
+        const readResult = readTripsFromDom({
           fromStation: route.fromStation,
           toStation: route.toStation,
           travelDate: travelDateIso
         });
+
+        if (readResult.trains.length > 0) {
+          return expandAndReadTrains({
+            fromStation: route.fromStation,
+            toStation: route.toStation,
+            travelDate: travelDateIso
+          });
+        }
       }
     }
 
-    return expandAndReadTrains({
+    const finalRead = await expandAndReadTrains({
       fromStation: route.fromStation,
       toStation: route.toStation,
       travelDate: travelDateIso
     });
+
+    if (finalRead.status === 'OK' && finalRead.detectedDate && finalRead.detectedDate !== travelDateIso) {
+      return {
+        status: 'DATE_MISMATCH',
+        url: window.location.href,
+        detectedDate: finalRead.detectedDate,
+        trains: [],
+        message: `Hedef tarih ${isoToTrDate(travelDateIso)} yerine ekranda ${isoToTrDate(finalRead.detectedDate)} görünüyor.`
+      };
+    }
+
+    return finalRead;
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
