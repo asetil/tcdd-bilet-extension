@@ -175,6 +175,13 @@ async function runScheduledCheck() {
     let routeHasNewAvailability = false;
 
     for (const travelDate of dates) {
+      const [y, m, d] = travelDate.split('-');
+      const trDate = y && m && d ? `${d}.${m}.${y}` : travelDate;
+      await setState({
+        statusKind: 'running',
+        statusMessage: `Kontrol ediliyor: ${route.fromStation} → ${route.toStation} (${trDate})...`
+      });
+
       let response;
       try {
         response = await sendTabMessage(tab.id, {

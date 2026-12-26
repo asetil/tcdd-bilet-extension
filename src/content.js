@@ -343,11 +343,98 @@
     }
   }
 
+  function dispatchRealClick(el) {
+    if (!el) return;
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new MouseEvent('click', opts));
+  }
+
+  function isDisabledCalendarCell(el) {
+    if (!el) return true;
+    if (el.getAttribute('aria-disabled') === 'true') return true;
+    if (el.disabled) return true;
+    const cls = (el.className || '').toString().toLocaleLowerCase('tr-TR');
+    return /\b(off|disabled|ends|old|new|unavailable|is-disabled)\b/.test(cls);
+  }
+
+  function findCalendarDayCell(travelDateIso) {
+    const [yearStr, monthStr, dayStr] = travelDateIso.split('-');
+    const dayNum = parseInt(dayStr, 10);
+    const monthIdx = parseInt(monthStr, 10) - 1;
+    const trDate = `${dayStr}.${monthStr}.${yearStr}`;
+    const monthFull = TR_MONTHS_FULL[monthIdx] || '';
+
+    // Strateji 1: data-date="yyyy-MM-dd" veya data-date="dd.MM.yyyy" (off/disabled olmayan)
+    const directCandidates = Array.from(
+      document.querySelectorAll(
+        `td[data-date="${travelDateIso}"], td[data-date="${trDate}"], [data-date="${travelDateIso}"], [data-date="${trDate}"]`
+      )
+    ).filter((el) => isElementVisible(el) && !isDisabledCalendarCell(el));
+
+    if (directCandidates.length > 0) {
+      return directCandidates[0];
+    }
+
+    // Strateji 2: aria-label ile (ör. "29 Aralık 2026" veya "29.12.2026")
+    const ariaCandidates = Array.from(
+      document.querySelectorAll('td[aria-label], button[aria-label], div[aria-label]')
+    ).filter((el) => {
+      if (!isElementVisible(el) || isDisabledCalendarCell(el)) return false;
+      const label = (el.getAttribute('aria-label') || '').toLocaleLowerCase('tr-TR');
+      return (
+        label.includes(trDate) ||
+        (label.includes(`${dayNum} ${monthFull}`) && label.includes(yearStr))
+      );
+    });
+
+    if (ariaCandidates.length > 0) {
+      return ariaCandidates[0];
+    }
+
+    // Strateji 3: Görünür takvim tablolarında ay başlığı eşleşen tablonun içindeki gün hücresi
+    const tables = Array.from(
+      document.querySelectorAll('.drp-calendar, .calendar-table, .vc-pane, table')
+    ).filter(isElementVisible);
+
+    for (const container of tables) {
+      const textLower = (container.innerText || '').toLocaleLowerCase('tr-TR');
+      if (!textLower.includes(monthFull) || !textLower.includes(yearStr)) {
+        continue;
+      }
+
+      const dayCells = Array.from(container.querySelectorAll('td, button')).filter((cell) => {
+        if (!isElementVisible(cell) || isDisabledCalendarCell(cell)) return false;
+        const t = (cell.innerText || '').trim();
+        return t === String(dayNum) || t === dayStr;
+      });
+
+      if (dayCells.length > 0) {
+        return dayCells[0];
+      }
+    }
+
+    return null;
+  }
+
   async function selectDate(travelDateIso) {
-    const wrapper = document.querySelector('.datePickerInput.departureDate, .departureDate');
+    if (!travelDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(travelDateIso)) {
+      return 'DATE_NOT_FOUND';
+    }
+
+    const wrapper = document.querySelector(
+      '.datePickerInput.departureDate, .departureDate, input[placeholder*="Gidiş"], input[aria-label*="Gidiş"]'
+    );
     if (wrapper && isElementVisible(wrapper)) {
-      wrapper.click();
-      await sleep(600);
+      dispatchRealClick(wrapper);
+      const innerInput = wrapper.querySelector('input');
+      if (innerInput && isElementVisible(innerInput)) {
+        innerInput.focus();
+        dispatchRealClick(innerInput);
+      }
+      await sleep(700);
     }
 
     if (isCaptchaVisible()) {
@@ -360,25 +447,39 @@
         return 'CAPTCHA_REQUIRED';
       }
 
-      const cell = document.querySelector(`td[data-date="${travelDateIso}"]`);
-      if (cell && isElementVisible(cell)) {
-        const disabled = cell.getAttribute('aria-disabled') === 'true';
-        if (!disabled) {
-          cell.click();
-          await sleep(400);
-          return 'OK';
+      const cell = findCalendarDayCell(travelDateIso);
+      if (cell) {
+        const innerTarget = cell.querySelector('span, button, a, div');
+        if (innerTarget && isElementVisible(innerTarget)) {
+          dispatchRealClick(innerTarget);
         }
+        dispatchRealClick(cell);
+        await sleep(500);
+
+        // Bazı takvimlerde "Uygula" / "Tamam" butonu varsa tıkla
+        const applyBtn = Array.from(document.querySelectorAll('.daterangepicker button, .datepicker button, button')).find(
+          (b) => isElementVisible(b) && /^(uygula|tamam|apply)$/i.test((b.innerText || '').trim())
+        );
+        if (applyBtn) {
+          dispatchRealClick(applyBtn);
+          await sleep(300);
+        }
+
+        return 'OK';
       }
 
-      const nextMonthBtn = document.querySelector(
-        'th.next, button.next, .next.available, [aria-label*="Sonraki"], [aria-label*="Next"], .calendar-next, .vc-arrow.is-right'
-      );
-      if (!nextMonthBtn || !isElementVisible(nextMonthBtn)) {
+      const nextMonthBtn = Array.from(
+        document.querySelectorAll(
+          'th.next, button.next, .next.available, [aria-label*="Sonraki"], [aria-label*="Next"], .calendar-next, .vc-arrow.is-right'
+        )
+      ).find((btn) => isElementVisible(btn) && !isDisabledCalendarCell(btn));
+
+      if (!nextMonthBtn) {
         break;
       }
 
-      nextMonthBtn.click();
-      await sleep(450);
+      dispatchRealClick(nextMonthBtn);
+      await sleep(500);
     }
 
     return 'DATE_NOT_FOUND';
@@ -491,9 +592,12 @@
     const shortLabel = `${dayNum} ${TR_MONTHS_SHORT[monthIdx] || ''}`;
     const fullLabel = `${dayNum} ${TR_MONTHS_FULL[monthIdx] || ''}`;
 
-    const candidates = Array.from(document.querySelectorAll('button, a, [role="tab"], [role="button"], li, div')).filter(
+    const candidates = Array.from(document.querySelectorAll('button, a, [role="tab"], [role="button"], li')).filter(
       (el) => {
         if (!isElementVisible(el)) return false;
+        const rect = el.getBoundingClientRect();
+        // Sadece sayfanın üst tarih şeridindeki (sefer kartlarının üstündeki) öğelere bak
+        if (rect.top > 380 || rect.height > 90) return false;
         const text = (el.innerText || '').trim();
         if (!text || text.length > 45) return false;
         const lower = text.toLocaleLowerCase('tr-TR');
@@ -509,7 +613,7 @@
     const target = leaf[0];
     if (!target) return false;
 
-    target.click();
+    dispatchRealClick(target);
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
       await sleep(450);
