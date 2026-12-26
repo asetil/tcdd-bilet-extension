@@ -5,7 +5,8 @@
 
 Normal Google Chrome tarayıcınızda açık olan `ebilet.tcddtasimacilik.gov.tr` sekmesinde belirlediğiniz güzergâh, tarih aralığı ve vagon tipleri için boş koltuk durumunu takip eden ve uygun koltuk açıldığında **Telegram** üzerinden bildirim gönderen açık kaynaklı Chrome eklentisidir.
 
----
+---<img width="302" height="452" alt="tcdd-bilet-extension" src="https://github.com/user-attachments/assets/ac61289f-7404-445b-b8ef-1eb77a8dbba8" />
+
 
 ## ⚠️ Yasal Uyarı ve Sorumluluk Reddi (Legal Disclaimer)
 
