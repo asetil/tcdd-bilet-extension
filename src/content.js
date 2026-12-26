@@ -654,7 +654,7 @@
   }
 
   /**
-   * /sefer-listesi üstündeki tarih sekmelerinde (ör. "28 Ara", "28.12.2026") hedef tarih varsa tıklar.
+   * /sefer-listesi üstündeki tarih şeridinde (ör. "23 Oca", "23 Ocak", "23.01.2027") hedef tarih varsa tıklar.
    */
   async function tryClickDateStrip(travelDateIso) {
     if (!travelDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(travelDateIso)) return false;
@@ -662,40 +662,89 @@
     const dayNum = parseInt(d, 10);
     const monthIdx = parseInt(m, 10) - 1;
     const trDate = `${d}.${m}.${y}`;
-    const shortLabel = `${dayNum} ${TR_MONTHS_SHORT[monthIdx] || ''}`;
-    const fullLabel = `${dayNum} ${TR_MONTHS_FULL[monthIdx] || ''}`;
+    const monthShort = TR_MONTHS_SHORT[monthIdx] || '';
+    const monthFull = TR_MONTHS_FULL[monthIdx] || '';
 
-    const candidates = Array.from(document.querySelectorAll('button, a, [role="tab"], [role="button"], li')).filter(
-      (el) => {
-        if (!isElementVisible(el)) return false;
-        const rect = el.getBoundingClientRect();
-        // Sadece sayfanın üst tarih şeridindeki (sefer kartlarının üstündeki) öğelere bak
-        if (rect.top > 380 || rect.height > 90) return false;
-        const text = (el.innerText || '').trim();
-        if (!text || text.length > 45) return false;
-        const lower = text.toLocaleLowerCase('tr-TR');
-        return (
-          lower.includes(trDate) ||
-          lower.includes(fullLabel) ||
-          new RegExp(`\\b0?${dayNum}\\s+${TR_MONTHS_SHORT[monthIdx]}\\b`).test(lower)
-        );
-      }
-    );
+    const candidates = Array.from(
+      document.querySelectorAll('button, a, [role="tab"], [role="button"], li, div')
+    ).filter((el) => {
+      if (!isElementVisible(el)) return false;
+      const rect = el.getBoundingClientRect();
+      // Sadece sayfanın üst tarih şeridindeki (sefer kartlarının üstündeki) öğelere bak
+      if (rect.top > 420 || rect.height > 110 || rect.width > 240) return false;
+      const rawText = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!rawText || rawText.length > 45) return false;
+      // Fiyat/saat içeren sefer kartı parçalarını ele
+      if (/\b\d{2}:\d{2}\b/.test(rawText) || /bilet ücreti/i.test(rawText)) return false;
+
+      const lower = rawText.toLocaleLowerCase('tr-TR');
+      return (
+        lower.includes(trDate) ||
+        new RegExp(`\\b0?${dayNum}\\s+${monthFull}\\b`).test(lower) ||
+        new RegExp(`\\b0?${dayNum}\\s+${monthShort}\\b`).test(lower)
+      );
+    });
 
     const leaf = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other)));
     const target = leaf[0];
     if (!target) return false;
 
-    dispatchRealClick(target);
-    const deadline = Date.now() + 8000;
+    const clickEl = target.closest('button, a, [role="tab"], [role="button"], li') || target;
+    clickEl.click();
+    await sleep(600);
+
+    const deadline = Date.now() + 9000;
     while (Date.now() < deadline) {
-      await sleep(450);
       if (isCaptchaVisible()) return 'CAPTCHA_REQUIRED';
       if (detectPageDateIso() === travelDateIso || hasNoTripsMessage()) {
+        await sleep(400);
         return true;
       }
+      await sleep(450);
     }
     return detectPageDateIso() === travelDateIso;
+  }
+
+  /**
+   * /sefer-listesi ekranında tarih kutusu (takvim) görünüyorsa ana sayfaya dönmeden oradan tarihi değiştirir.
+   */
+  async function tryChangeDateInResultsPage(travelDateIso) {
+    const dateEl = document.querySelector(
+      '.datePickerInput.departureDate, .departureDate, input[placeholder*="Gidiş"], input[aria-label*="Gidiş"]'
+    );
+    if (!dateEl || !isElementVisible(dateEl)) {
+      return 'NO_PICKER';
+    }
+
+    const dateStatus = await selectDate(travelDateIso);
+    if (dateStatus === 'CAPTCHA_REQUIRED' || isCaptchaVisible()) {
+      return 'CAPTCHA_REQUIRED';
+    }
+    if (dateStatus !== 'OK') {
+      return 'DATE_NOT_FOUND';
+    }
+
+    // Tarih seçimi otomatik sorgu başlatmadıysa varsa "Sefer Ara" / "Ara" butonuna tıkla
+    await sleep(400);
+    const searchBtn =
+      document.querySelector('button#searchSeferButton') ||
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => isElementVisible(b) && /^(sefer ara|ara|güncelle)$/i.test((b.innerText || '').trim())
+      );
+    if (searchBtn) {
+      searchBtn.click();
+    }
+
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      await sleep(500);
+      if (isCaptchaVisible()) return 'CAPTCHA_REQUIRED';
+      if (detectPageDateIso() === travelDateIso || hasNoTripsMessage()) {
+        return 'OK';
+      }
+    }
+
+    return detectPageDateIso() === travelDateIso ? 'OK' : 'TIMEOUT';
   }
 
   function mergeTrainResults(targetMap, trains) {
@@ -849,7 +898,9 @@
         });
       }
 
-      // Aynı güzergâhtayız ama farklı tarih isteniyorsa önce üstteki tarih şeridini dene
+      // Aynı güzergâhtayız ama farklı tarih isteniyorsa:
+      // 1) Önce /sefer-listesi üstündeki tarih şeridinden hedef güne tıkla
+      // 2) Şeritte yoksa /sefer-listesi üzerindeki takvim kutusundan ana sayfaya dönmeden seç
       if (sameRoute) {
         const stripRes = await tryClickDateStrip(travelDateIso);
         if (stripRes === 'CAPTCHA_REQUIRED') {
@@ -862,6 +913,33 @@
         }
 
         if (stripRes === true) {
+          if (hasNoTripsMessage()) {
+            return {
+              status: 'OK',
+              url: window.location.href,
+              detectedDate: travelDateIso,
+              trains: [],
+              message: `${isoToTrDate(travelDateIso)} için sefer bulunamadı.`
+            };
+          }
+          return expandAndReadTrains({
+            fromStation: route.fromStation,
+            toStation: route.toStation,
+            travelDate: travelDateIso
+          });
+        }
+
+        const inlineRes = await tryChangeDateInResultsPage(travelDateIso);
+        if (inlineRes === 'CAPTCHA_REQUIRED') {
+          return {
+            status: 'CAPTCHA_REQUIRED',
+            url: window.location.href,
+            trains: [],
+            message: 'Tarih değiştirilirken Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+          };
+        }
+
+        if (inlineRes === 'OK') {
           if (hasNoTripsMessage()) {
             return {
               status: 'OK',
