@@ -66,6 +66,21 @@ Lütfen bu eklentiyi kurmadan ve kullanmadan önce aşağıdaki koşulları dikk
 
 ---
 
+## ⚙️ Çalışma Davranışı ve Sınırlamalar
+
+- **TCDD Sekmesi Açık Olmalıdır:** Eklenti kendi başına yeni bir TCDD sekmesi açmaz; Chrome içinde en az bir `ebilet.tcddtasimacilik.gov.tr` sekmesinin açık olması gerekir (sekmenin ön planda olması şart değildir, arka planda veya sabitlenmiş (*Pin*) olarak durabilir).
+- **TCDD Sekmesi Kapatılırsa Ne Olur?**
+  - O kontrol turunda sorgu yapılmaz ve Telegram'a mesaj gönderilmez.
+  - Popup içinde `"Açık bir TCDD e-Bilet sekmesi bulunamadı"` uyarısı görünür.
+  - Zamanlayıcı (`chrome.alarms`) silinmez; tekrar bir TCDD sekmesi açtığınızda bir sonraki kontrol saatinde kaldığı yerden devam eder.
+- **İleri Tarih / Farklı Ay Sorgulaması:**
+  - Açık sekme TCDD ana sayfasındaysa (arama formu görünür durumdaysa), eklenti tanımladığınız kalkış/varış ve ileri tarihleri (gerekirse takvimde sonraki aylara ilerleyerek) normal arayüz üzerinden sorgular.
+  - Sekme `/sefer-listesi` ekranında kalmışsa ve arama formu kapalıysa, eklenti yalnızca o an ekranda açık olan sefer listesini okur.
+- **Cloudflare / Güvenlik Doğrulaması:**
+  - Herhangi bir sorguda Cloudflare Turnstile / doğrulama ekranı algılanırsa eklenti takibi otomatik olarak durdurur, ikon üzerinde `!` uyarısı gösterir ve (tanımlıysa) Telegram üzerinden bilgilendirir. Doğrulamayı tarayıcıda manuel tamamladıktan sonra takibi yeniden başlatabilirsiniz.
+
+---
+
 ## 🔒 Gizlilik ve İzinler
 
 Detaylı bilgi için [Gizlilik Politikası (PRIVACY_POLICY.md)](PRIVACY_POLICY.md) dosyasına göz atabilirsiniz.
