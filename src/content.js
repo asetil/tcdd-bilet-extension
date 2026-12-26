@@ -81,78 +81,93 @@
       }
     };
 
-    const cabinRegex =
-      /(ekonomi|business|pulman|yataklı|yatakli|örtülü\s*kuşetli|ortulu\s*kusetli|kuşetli|kusetli|loca|2\+1|2\+2)/i;
+    // Türkçe İ/I sorununu önlemek için tüm eşleştirmeler tr-TR küçük harf üzerinde yapılır
+    const cabinKeywords = [
+      { key: 'tekerlekli sandalye', label: 'Tekerlekli Sandalye', accessible: true },
+      { key: 'engelli', label: 'Engelli', accessible: true },
+      { key: 'örtülü kuşetli', label: 'Örtülü Kuşetli', accessible: false },
+      { key: 'ortulu kusetli', label: 'Örtülü Kuşetli', accessible: false },
+      { key: 'kuşetli', label: 'Örtülü Kuşetli', accessible: false },
+      { key: 'yataklı', label: 'Yataklı', accessible: false },
+      { key: 'yatakli', label: 'Yataklı', accessible: false },
+      { key: '2+1 pulman', label: '2+1 Pulman', accessible: false },
+      { key: 'pulman', label: 'Pulman', accessible: false },
+      { key: 'business', label: 'Business', accessible: false },
+      { key: 'ekonomi', label: 'Ekonomi', accessible: false },
+      { key: 'loca', label: 'Loca', accessible: false }
+    ];
+
+    const detectCabinKeyword = (lowerText) => {
+      for (const item of cabinKeywords) {
+        if (lowerText.includes(item.key)) {
+          return item;
+        }
+      }
+      return null;
+    };
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
+      const lineLower = line.toLocaleLowerCase('tr-TR');
+
+      // Bilgilendirme dipnotlarını atla ("YHT trenlerinin business vagonlarında..." vb.)
+      if (line.length > 55 && !/\(\d+\)|\d+\s*boş/i.test(lineLower)) {
+        continue;
+      }
+
+      // "TEKERLEKLİ" ve "SANDALYE" iki satıra bölünmüş olabilir
       const nextLine = lines[i + 1] || '';
-      const next2Line = lines[i + 2] || '';
-      const combined = `${line} ${nextLine}`.trim();
-      const lower = combined.toLocaleLowerCase('tr-TR');
-      const isAccessible =
-        lower.includes('engelli') ||
-        lower.includes('tekerlekli') ||
-        lower.includes('sandalye');
+      const nextLower = nextLine.toLocaleLowerCase('tr-TR');
+      let matched = detectCabinKeyword(lineLower);
+      let consumedLines = 0;
 
-      // 1) Aynı satırda: "Ekonomi (12)", "2+1 Pulman (Dolu)", "Örtülü Kuşetli (4)"
-      const sameLineParen = line.match(
-        /(ekonomi|business|pulman|yataklı|yatakli|örtülü\s*kuşetli|kuşetli|loca|2\+1|2\+2)[^(\n]{0,40}?\((\d+|dolu|tükendi)\)/i
-      );
-      if (sameLineParen) {
-        const rawName = sameLineParen[0].replace(/\([^)]*\)/, '').trim();
-        const rawCount = sameLineParen[2].toLocaleLowerCase('tr-TR');
-        const availableSeats = /^\d+$/.test(rawCount) ? parseInt(rawCount, 10) : 0;
-        addCabin(rawName, availableSeats, isAccessible);
+      if (!matched && lineLower === 'tekerlekli' && nextLower.includes('sandalye')) {
+        matched = { key: 'tekerlekli sandalye', label: 'Tekerlekli Sandalye', accessible: true };
+        consumedLines = 1;
+      }
+
+      if (!matched) continue;
+
+      // Bu kabin kutusunun takip eden en fazla 3 satırına bak (ör: EKONOMİ / ₺990,00 / (7) veya BUSİNESS / DOLU)
+      const lookahead = [lineLower];
+      for (let step = 1 + consumedLines; step <= 3 + consumedLines && i + step < lines.length; step += 1) {
+        const cand = lines[i + step].toLocaleLowerCase('tr-TR');
+        // Başka bir kabin başlığına denk geldiysek dur
+        if (detectCabinKeyword(cand) || (cand === 'tekerlekli' && (lines[i + step + 1] || '').toLocaleLowerCase('tr-TR').includes('sandalye'))) {
+          break;
+        }
+        lookahead.push(cand);
+      }
+
+      const block = lookahead.join(' ');
+
+      // 1) "DOLU" / "TÜKENDİ" / "YER YOK"
+      if (/\b(dolu|tükendi|yer yok)\b/.test(block)) {
+        addCabin(matched.label, 0, matched.accessible);
+        i += consumedLines;
         continue;
       }
 
-      // 2) Aynı satırda: "Ekonomi 12 boş" / "Ekonomi 12 koltuk"
-      const sameLineWord = line.match(
-        /(ekonomi|business|pulman|yataklı|yatakli|örtülü\s*kuşetli|kuşetli|loca|2\+1|2\+2)[^\d\n]{0,25}?(\d+)\s*(boş|koltuk|yer)/i
-      );
-      if (sameLineWord) {
-        addCabin(sameLineWord[1], parseInt(sameLineWord[2], 10), isAccessible);
+      // 2) "(7)" şeklinde parantez içi koltuk sayısı
+      const parenCount = block.match(/\((\d+)\)/);
+      if (parenCount) {
+        addCabin(matched.label, parseInt(parenCount[1], 10), matched.accessible);
+        i += consumedLines;
         continue;
       }
 
-      // 3) İki satıra bölünmüşse: Satır 1 "Ekonomi", Satır 2 "(12)" veya "12 Boş" veya "Dolu"
-      if (cabinRegex.test(line) && nextLine) {
-        const nextParen = nextLine.match(/^\(?(\d+|dolu|tükendi)\)?(?:\s*(boş|koltuk|yer))?$/i);
-        if (nextParen) {
-          const rawCount = nextParen[1].toLocaleLowerCase('tr-TR');
-          const availableSeats = /^\d+$/.test(rawCount) ? parseInt(rawCount, 10) : 0;
-          addCabin(line, availableSeats, isAccessible);
-          i += 1;
-          continue;
-        }
-
-        // 4) Fiyat gösteriyorsa (ör. "Ekonomi" ardından "₺540,00" veya "540 TL") ve Dolu demiyorsa en az 1 koltuk var
-        const nearText = `${line} ${nextLine} ${next2Line}`;
-        const hasPrice = /(₺|\bTL\b)/i.test(nearText);
-        const saysFull = /\b(dolu|tükendi|yer yok)\b/i.test(nearText);
-        if (hasPrice && !saysFull) {
-          const explicitCount = nearText.match(/\((\d+)\)|(\d+)\s*(boş|koltuk|yer)/i);
-          const count = explicitCount ? parseInt(explicitCount[1] || explicitCount[2], 10) : 1;
-          addCabin(line, count, isAccessible);
-          continue;
-        }
+      // 3) "13 boş koltuk" / "13 boş"
+      const wordCount = block.match(/(\d+)\s*(boş\s*koltuk|boş|koltuk|yer)/);
+      if (wordCount) {
+        addCabin(matched.label, parseInt(wordCount[1], 10), matched.accessible);
+        i += consumedLines;
+        continue;
       }
-    }
 
-    // 5) Fallback: tek satıra indirgenmiş metinde tüm "Kabin (N)" eşleşmelerini tara
-    if (cabins.length === 0) {
-      const flat = text.replace(/\s+/g, ' ');
-      const globalRegex =
-        /(ekonomi|business|pulman|yataklı|yatakli|örtülü\s*kuşetli|kuşetli|loca|2\+1|2\+2)[^(]{0,35}?\((\d+|dolu|tükendi)\)/gi;
-      let m;
-      while ((m = globalRegex.exec(flat)) !== null) {
-        const rawName = m[0].replace(/\([^)]*\)/, '').trim();
-        const lower = rawName.toLocaleLowerCase('tr-TR');
-        const isAccessible = lower.includes('engelli') || lower.includes('tekerlekli');
-        const rawCount = m[2].toLocaleLowerCase('tr-TR');
-        const availableSeats = /^\d+$/.test(rawCount) ? parseInt(rawCount, 10) : 0;
-        addCabin(rawName, availableSeats, isAccessible);
+      // 4) Sadece fiyat varsa (₺ / TL) ve dolu değilse en az 1 koltuk var kabul et
+      if (/(₺|\btl\b)/.test(block)) {
+        addCabin(matched.label, 1, matched.accessible);
+        i += consumedLines;
       }
     }
 
@@ -190,7 +205,7 @@
       };
     }
 
-    // Sınıf adına bağlı kalmadan sefer kartı olabilecek en küçük (en iç) blokları bul
+    // Sınıf adına bağlı kalmadan sefer kartı olabilecek blokları bul
     const allBlocks = Array.from(document.querySelectorAll('div, li, tr, section, article'));
     const matchingBlocks = [];
 
@@ -198,37 +213,62 @@
       if (!isElementVisible(el)) continue;
 
       const text = collectCardTextWithOptions(el);
-      if (!text || text.length < 25 || text.length > 1800) continue;
+      if (!text || text.length < 30 || text.length > 2200) continue;
 
       const times = text.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g);
       if (!times || times.length < 2) continue;
 
       const cabins = parseCabinsFromText(text);
-      const hasTripSignals =
+      const hasSeatOrPriceSignal =
         cabins.length > 0 ||
-        /(₺|\bTL\b|\bdolu\b|\byer yok\b|\btükendi\b|\bekonomi\b|\bbusiness\b|\bpulman\b|\bkuşetli\b|\byataklı\b)/i.test(
+        /(₺|\bTL\b|boş koltuk|\bdolu\b|\byer yok\b|\btükendi\b|\bekonomi\b|\bbusiness\b|\bpulman\b|\bkuşetli\b|\byataklı\b)/i.test(
           text
         );
 
-      if (!hasTripSignals) continue;
+      if (!hasSeatOrPriceSignal) continue;
 
       matchingBlocks.push({ el, text, times, cabins });
     }
 
-    // Kapsayıcı üst div'leri ele; sadece başka bir eşleşen kartı içermeyen en iç kartları al
-    const leafCards = matchingBlocks.filter(
-      (item) => !matchingBlocks.some((other) => other.el !== item.el && item.el.contains(other.el))
-    );
+    // Kapsayıcı üst listeyi ele, AMA kabini olmayan küçük bir başlık div'inin
+    // kabin bilgisini içeren gerçek sefer kartını elemesine izin verme!
+    const leafCards = matchingBlocks.filter((item) => {
+      const hasBetterChild = matchingBlocks.some((other) => {
+        if (other.el === item.el || !item.el.contains(other.el)) return false;
+        // Eğer üst eleman kabin içeriyorsa ve alt eleman kabin içermiyorsa üst elemanı koru
+        if (item.cabins.length > 0 && other.cabins.length === 0) return false;
+        return true;
+      });
+      return !hasBetterChild;
+    });
 
     const trains = [];
     const seenKeys = new Set();
 
     for (const card of leafCards) {
+      // Eğer kartta kabin okunamadıysa en fazla 2 üst ebeveyne kadar çıkıp (tek sefer sınırı içinde) kabin ara
+      let effectiveText = card.text;
+      let effectiveCabins = card.cabins;
+      if (effectiveCabins.length === 0) {
+        let parent = card.el.parentElement;
+        for (let depth = 0; depth < 3 && parent; depth += 1) {
+          const pText = collectCardTextWithOptions(parent);
+          if (pText.length > 2200) break;
+          const pCabins = parseCabinsFromText(pText);
+          if (pCabins.length > 0) {
+            effectiveText = pText;
+            effectiveCabins = pCabins;
+            break;
+          }
+          parent = parent.parentElement;
+        }
+      }
+
       const departureTime = card.times[0];
       const arrivalTime = card.times[1];
-      const trainName = extractTrainName(card.text);
+      const trainName = extractTrainName(effectiveText);
 
-      const dedupeKey = `${departureTime}|${arrivalTime}|${trainName}`;
+      const dedupeKey = `${departureTime}|${arrivalTime}`;
       if (seenKeys.has(dedupeKey)) {
         continue;
       }
@@ -241,9 +281,9 @@
         travelDate: context.travelDate || '',
         departureTime,
         arrivalTime,
-        cabins: card.cabins,
-        isSoldOut: card.cabins.length === 0 || card.cabins.every((c) => c.availableSeats <= 0),
-        rawSnippet: card.text.replace(/\s+/g, ' ').trim().slice(0, 220)
+        cabins: effectiveCabins,
+        isSoldOut: effectiveCabins.length === 0 || effectiveCabins.every((c) => c.availableSeats <= 0),
+        rawSnippet: effectiveText.replace(/\s+/g, ' ').trim().slice(0, 260)
       });
     }
 
@@ -370,6 +410,44 @@
     }
   }
 
+  async function expandAvailableTrainCardsIfNeeded() {
+    // Eğer sayfada zaten "Vagon tipini seçin" açıksa ve tüm kartlar okunabiliyorsa dokunma
+    const headers = Array.from(document.querySelectorAll('button, [role="button"], .card-header, div')).filter(
+      (el) => {
+        if (!isElementVisible(el)) return false;
+        const t = (el.innerText || '').trim();
+        if (t.length < 30 || t.length > 350) return false;
+        const hasTimes = (t.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || []).length >= 2;
+        if (!hasTimes) return false;
+        const lower = t.toLocaleLowerCase('tr-TR');
+        if (lower.includes('vagon tipini seçin')) return false;
+        // Sadece boş koltuk sayısı > 0 gösteren satır başlıklarını aç (ör. Bilet Ücreti ₺990,00 (9))
+        const seatMatch = lower.match(/\((\d+)\)/);
+        return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && lower.includes('bilet ücreti'));
+      }
+    );
+
+    // En iç satır başlıklarını seç
+    const leafHeaders = headers.filter(
+      (el) => !headers.some((other) => other !== el && el.contains(other))
+    );
+
+    for (const header of leafHeaders.slice(0, 12)) {
+      if (isCaptchaVisible()) {
+        return 'CAPTCHA_REQUIRED';
+      }
+      // Bu satırın kartı zaten açıksa tekrar tıklama
+      const cardRoot = header.closest('.card, .accordion-item, li, section') || header.parentElement;
+      if (cardRoot && (cardRoot.innerText || '').toLocaleLowerCase('tr-TR').includes('vagon tipini seçin')) {
+        continue;
+      }
+      header.click();
+      await sleep(300);
+    }
+
+    return 'OK';
+  }
+
   async function runUiSearch(route, travelDateIso) {
     if (isCaptchaVisible()) {
       return {
@@ -380,13 +458,22 @@
       };
     }
 
-    // Eğer sefer-listesi sayfasındaysak arama formu görünmüyorsa mevcut sayfayı okumak yerine
-    // formun görünür olup olmadığını kontrol et
+    // Eğer sefer-listesi sayfasındaysak arama formu görünmüyorsa açık listedeki
+    // boş koltuk gösteren satırları açıp kabin detaylarını oku
     const fromInput = document.querySelector(
       'input#fromTrainInput, input[placeholder*="Nereden"], input[aria-label*="Nereden"]'
     );
 
     if (!fromInput || !isElementVisible(fromInput)) {
+      const expandStatus = await expandAvailableTrainCardsIfNeeded();
+      if (expandStatus === 'CAPTCHA_REQUIRED' || isCaptchaVisible()) {
+        return {
+          status: 'CAPTCHA_REQUIRED',
+          url: window.location.href,
+          trains: [],
+          message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
+        };
+      }
       return readTripsFromDom({
         fromStation: route.fromStation,
         toStation: route.toStation,
