@@ -793,63 +793,96 @@
   }
 
   function collectExpandableHeaders() {
-    const headers = Array.from(document.querySelectorAll('button, [role="button"], .card-header, div')).filter(
-      (el) => {
-        if (!isElementVisible(el)) return false;
-        const rect = el.getBoundingClientRect();
-        // Gerçek bir sefer satırı yatayda geniş (> 450px) ve makul yükseklikte (60-260px) olur
-        if (rect.width < 420 || rect.height < 55 || rect.height > 280) return false;
-        const t = (el.innerText || '').trim();
-        if (t.length < 30 || t.length > 500) return false;
-        const hasTimes = (t.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || []).length >= 2;
-        if (!hasTimes) return false;
-        const lower = t.toLocaleLowerCase('tr-TR');
-        if (lower.includes('vagon tipini seçin')) return false;
-        // Dolu seferleri hiç açmaya çalışma
-        if (/\bdolu\b/.test(lower) && !/\([1-9]\d*\)/.test(lower)) return false;
-        const seatMatch = lower.match(/\((\d+)\)/);
-        return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && (lower.includes('bilet ücreti') || lower.includes('₺')));
-      }
+    // Önce doğrudan "Bilet Ücreti" veya "₺" + "(sayı)" içeren sağ fiyat bloklarını bul,
+    // sonra her birinden yukarı çıkıp 2 saat (HH:MM) içeren ilk sefer satırını yakala.
+    const priceBlocks = Array.from(document.querySelectorAll('div, span, button, section, li, tr')).filter((el) => {
+      if (!isElementVisible(el)) return false;
+      const t = (el.innerText || '').trim();
+      if (t.length < 5 || t.length > 180) return false;
+      const lower = t.toLocaleLowerCase('tr-TR');
+      if (lower.includes('vagon tipini seçin')) return false;
+      if (!lower.includes('bilet ücreti') && !lower.includes('₺')) return false;
+      const seatMatch = lower.match(/\((\d+)\)/);
+      return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0);
+    });
+
+    // En içteki fiyat bloklarını al
+    const leafPrices = priceBlocks.filter(
+      (el) => !priceBlocks.some((other) => other !== el && el.contains(other))
     );
 
-    return headers.filter((el) => !headers.some((other) => other !== el && el.contains(other)));
+    const rowSet = new Set();
+    for (const priceEl of leafPrices) {
+      let cur = priceEl.parentElement;
+      for (let depth = 0; depth < 8 && cur && cur !== document.body; depth += 1) {
+        const text = (cur.innerText || '').trim();
+        const times = text.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || [];
+        // Tek bir sefer satırı: 2+ saat içerir, 1200 karakteri aşmaz (tüm listeyi almamak için)
+        if (times.length >= 2 && text.length <= 1200) {
+          const lower = text.toLocaleLowerCase('tr-TR');
+          if (!lower.includes('vagon tipini seçin')) {
+            rowSet.add(cur);
+          }
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    const rows = Array.from(rowSet);
+    return rows.filter((el) => !rows.some((other) => other !== el && el.contains(other)));
   }
 
   function clickRightArrowOnHeader(header) {
-    // 1) Satırı görünür alana getir
     header.scrollIntoView({ block: 'center', behavior: 'instant' });
     const rect = header.getBoundingClientRect();
 
-    // 2) Önce kırmızı kutudaki sağ ok (v) koordinatındaki gerçek DOM elementini bul
-    const probeOffsets = [32, 48, 20];
-    for (const offset of probeOffsets) {
+    // 1) Satırın kendisi veya doğrudan üst/alt elemanı collapse butonuysa
+    const isInfo = (el) => {
+      const txt = (el?.innerText || el?.getAttribute?.('aria-label') || '').toLocaleLowerCase('tr-TR');
+      return txt.includes('daha fazla bilgi');
+    };
+
+    const collapseBtn =
+      (header.matches('button, [role="button"], [data-bs-toggle="collapse"], .accordion-button') && !isInfo(header)
+        ? header
+        : null) ||
+      Array.from(
+        header.querySelectorAll('button[data-bs-toggle="collapse"], .accordion-button, button[aria-expanded], [data-bs-toggle="collapse"]')
+      ).find((el) => isElementVisible(el) && !isInfo(el));
+
+    if (collapseBtn) {
+      collapseBtn.click();
+      return { el: collapseBtn, label: `${collapseBtn.tagName}.${collapseBtn.className || ''}` };
+    }
+
+    // 2) Kırmızı kutudaki sağ ok (v) bölgesini koordinatla tara
+    for (const offset of [36, 56, 22, 80]) {
       const x = Math.max(rect.left + 10, rect.right - offset);
       const y = rect.top + rect.height / 2;
       const hit = document.elementFromPoint(x, y);
       if (hit && header.contains(hit)) {
-        const txt = (hit.innerText || '').toLocaleLowerCase('tr-TR');
-        if (!txt.includes('daha fazla bilgi')) {
-          const clickable = hit.closest('button, [role="button"], [data-bs-toggle="collapse"], .accordion-button') || hit;
-          console.log('[TCDD Bilet Takip] Sağ ok tıklanıyor (elementFromPoint):', clickable.tagName, clickable.className);
+        const clickable =
+          hit.closest('button, [role="button"], [data-bs-toggle="collapse"], .accordion-button') || hit;
+        if (!isInfo(clickable)) {
           if (typeof clickable.click === 'function') {
             clickable.click();
           } else {
             dispatchRealClick(clickable);
           }
-          return clickable;
+          return { el: clickable, label: `${clickable.tagName}.${clickable.className || ''} (pt-${offset})` };
         }
       }
     }
 
     // 3) Fallback: findExpandArrowTarget
     const target = findExpandArrowTarget(header);
-    console.log('[TCDD Bilet Takip] Sağ ok tıklanıyor (fallback):', target.tagName, target.className);
     if (typeof target.click === 'function') {
       target.click();
     } else {
       dispatchRealClick(target);
     }
-    return target;
+    return { el: target, label: `${target.tagName}.${target.className || ''} (fallback)` };
   }
 
   /**
@@ -881,7 +914,7 @@
       mergeTrainResults(merged, initial.trains);
     }
 
-    console.log(`[TCDD Bilet Takip] Genişletilecek sefer satırı sayısı: ${leafHeaders.length}`);
+    const diagNotes = [`satır:${leafHeaders.length}`];
 
     for (const header of leafHeaders.slice(0, 15)) {
       if (isCaptchaVisible()) {
@@ -898,7 +931,8 @@
       const alreadyRead = key && merged.get(key) && merged.get(key).cabins.length > 0;
       if (alreadyRead) continue;
 
-      const clickedEl = clickRightArrowOnHeader(header);
+      const clickInfo = clickRightArrowOnHeader(header);
+      diagNotes.push(`tık:${clickInfo.label.slice(0, 35)}`);
 
       // Panelin DOM'a render olmasını 200ms aralıklarla en fazla 1800ms bekle
       const waitDeadline = Date.now() + 1800;
@@ -922,10 +956,11 @@
         }
       }
 
-      // İlk tıklama açmadıysa dispatchRealClick ile tekrar dene (bazen Vue/Bootstrap pointerdown/mousedown bekler)
+      // İlk tıklama açmadıysa header'ın kendisine ve parent'ına tıkla
       if (!readThisRow) {
-        dispatchRealClick(clickedEl);
-        await sleep(800);
+        const altTarget = header.closest('button, [role="button"], .card-header') || header;
+        dispatchRealClick(altTarget);
+        await sleep(900);
         if (isCaptchaVisible()) {
           return {
             status: 'CAPTCHA_REQUIRED',
@@ -936,7 +971,12 @@
         }
         const snapshot = readTripsFromDom(context);
         mergeTrainResults(merged, snapshot.trains);
+        if (key && merged.get(key) && merged.get(key).cabins.length > 0) {
+          readThisRow = true;
+        }
       }
+
+      diagNotes.push(readThisRow ? 'açıldı' : 'açılmadı');
     }
 
     const finalTrains = Array.from(merged.values());
@@ -950,8 +990,8 @@
       debugSample: finalTrains.length === 0 ? initial.debugSample : '',
       message:
         finalTrains.length > 0
-          ? `${finalTrains.length} sefer DOM üzerinden okundu.`
-          : initial.message
+          ? `${finalTrains.length} sefer DOM üzerinden okundu. [${diagNotes.slice(0, 6).join(' | ')}]`
+          : `${initial.message} [${diagNotes.slice(0, 6).join(' | ')}]`
     };
   }
 
