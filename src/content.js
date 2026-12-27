@@ -757,6 +757,41 @@
     }
   }
 
+  function findExpandArrowTarget(header) {
+    const headerRect = header.getBoundingClientRect();
+    const isInfoButton = (el) => {
+      const txt = (el.innerText || el.getAttribute('aria-label') || '').toLocaleLowerCase('tr-TR');
+      return txt.includes('daha fazla bilgi') || txt.includes('bilgi');
+    };
+
+    // 1) "Daha fazla bilgi" olmayan collapse/accordion butonu
+    const explicitToggle = Array.from(
+      header.querySelectorAll('button[data-bs-toggle="collapse"], .accordion-button, button[aria-expanded]')
+    ).find((el) => isElementVisible(el) && !isInfoButton(el));
+    if (explicitToggle) return explicitToggle;
+
+    // 2) Satırın en sağındaki ok (v) butonu / ikonu ("Bilet Ücreti" sağındaki ok)
+    const rightCandidates = Array.from(
+      header.querySelectorAll('button, [role="button"], svg, i, img')
+    ).filter((el) => {
+      if (!isElementVisible(el)) return false;
+      if (isInfoButton(el)) return false;
+      const closestBtn = el.closest('button, [role="button"]');
+      if (closestBtn && isInfoButton(closestBtn)) return false;
+      const r = el.getBoundingClientRect();
+      return r.left >= headerRect.left + headerRect.width * 0.65 && r.width <= 120 && r.height <= 120;
+    });
+
+    if (rightCandidates.length > 0) {
+      // En sağdaki öğeyi seç (kırmızı kutudaki aşağı ok)
+      rightCandidates.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+      const best = rightCandidates[0];
+      return best.closest('button, [role="button"]') || best;
+    }
+
+    return header;
+  }
+
   /**
    * TCDD akordeon yapısında bir seferi açmak diğerini kapatabildiği için,
    * boş koltuk gösteren her satırı tek tek açıp o an açıkken kabinlerini okur ve birleştirir.
@@ -785,6 +820,8 @@
         if (!hasTimes) return false;
         const lower = t.toLocaleLowerCase('tr-TR');
         if (lower.includes('vagon tipini seçin')) return false;
+        // Dolu seferleri hiç açmaya çalışma
+        if (/\bdolu\b/.test(lower) && !/\([1-9]\d*\)/.test(lower)) return false;
         const seatMatch = lower.match(/\((\d+)\)/);
         return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && (lower.includes('bilet ücreti') || lower.includes('₺')));
       }
@@ -809,11 +846,13 @@
       const alreadyRead = key && merged.get(key) && merged.get(key).cabins.length > 0;
       if (alreadyRead) continue;
 
-      // Satır içinde doğrudan tıklanabilir akordeon butonu varsa ona, yoksa satır başlığına tıkla
-      const clickTarget =
-        header.querySelector('button[data-bs-toggle="collapse"], .accordion-button, button, [role="button"]') ||
-        header;
-      clickTarget.click();
+      // "Daha fazla bilgi" butonunu atlayarak satırın en sağındaki aşağı ok (v) butonuna TEK kez tıkla
+      const clickTarget = findExpandArrowTarget(header);
+      if (typeof clickTarget.click === 'function') {
+        clickTarget.click();
+      } else {
+        dispatchRealClick(clickTarget);
+      }
 
       // Panelin DOM'a render olmasını 150ms aralıklarla en fazla 1500ms bekle
       const waitDeadline = Date.now() + 1500;
