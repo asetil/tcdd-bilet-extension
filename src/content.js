@@ -793,8 +793,27 @@
   }
 
   function collectExpandableHeaders() {
-    // Önce doğrudan "Bilet Ücreti" veya "₺" + "(sayı)" içeren sağ fiyat bloklarını bul,
-    // sonra her birinden yukarı çıkıp 2 saat (HH:MM) içeren ilk sefer satırını yakala.
+    // 1) Birincil yol: TCDD'nin gerçek sefer akordeon butonları (id="gidis0btn", aria-controls="collapse...")
+    const tcddButtons = Array.from(
+      document.querySelectorAll('button[aria-controls^="collapse"], button[id^="gidis"][id$="btn"]')
+    ).filter((btn) => {
+      if (!isElementVisible(btn)) return false;
+      const seatEl = btn.querySelector('.emptySeat');
+      const seatText = (seatEl?.innerText || btn.getAttribute('aria-label') || btn.innerText || '').toLocaleLowerCase('tr-TR');
+      if (/\bdolu\b/.test(seatText) && !/\([1-9]\d*\)/.test(seatText) && !/[1-9]\d*\s*boş koltuk/.test(seatText)) {
+        return false;
+      }
+      const parenMatch = seatText.match(/\((\d+)\)/);
+      const labelMatch = seatText.match(/(\d+)\s*boş koltuk/);
+      const count = parenMatch ? parseInt(parenMatch[1], 10) : labelMatch ? parseInt(labelMatch[1], 10) : 0;
+      return count > 0;
+    });
+
+    if (tcddButtons.length > 0) {
+      return tcddButtons;
+    }
+
+    // 2) Fallback: Fiyat kutusundan yukarı çıkarak satır bul
     const priceBlocks = Array.from(document.querySelectorAll('div, span, button, section, li, tr')).filter((el) => {
       if (!isElementVisible(el)) return false;
       const t = (el.innerText || '').trim();
@@ -806,7 +825,6 @@
       return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0);
     });
 
-    // En içteki fiyat bloklarını al
     const leafPrices = priceBlocks.filter(
       (el) => !priceBlocks.some((other) => other !== el && el.contains(other))
     );
@@ -817,7 +835,6 @@
       for (let depth = 0; depth < 8 && cur && cur !== document.body; depth += 1) {
         const text = (cur.innerText || '').trim();
         const times = text.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || [];
-        // Tek bir sefer satırı: 2+ saat içerir, 1200 karakteri aşmaz (tüm listeyi almamak için)
         if (times.length >= 2 && text.length <= 1200) {
           const lower = text.toLocaleLowerCase('tr-TR');
           if (!lower.includes('vagon tipini seçin')) {
@@ -833,49 +850,54 @@
     return rows.filter((el) => !rows.some((other) => other !== el && el.contains(other)));
   }
 
-  function clickRightArrowOnHeader(header) {
-    header.scrollIntoView({ block: 'center', behavior: 'instant' });
-    const rect = header.getBoundingClientRect();
-
-    // 1) Satırın kendisi veya doğrudan üst/alt elemanı collapse butonuysa
-    const isInfo = (el) => {
-      const txt = (el?.innerText || el?.getAttribute?.('aria-label') || '').toLocaleLowerCase('tr-TR');
-      return txt.includes('daha fazla bilgi');
-    };
-
-    const collapseBtn =
-      (header.matches('button, [role="button"], [data-bs-toggle="collapse"], .accordion-button') && !isInfo(header)
-        ? header
-        : null) ||
-      Array.from(
-        header.querySelectorAll('button[data-bs-toggle="collapse"], .accordion-button, button[aria-expanded], [data-bs-toggle="collapse"]')
-      ).find((el) => isElementVisible(el) && !isInfo(el));
-
-    if (collapseBtn) {
-      collapseBtn.click();
-      return { el: collapseBtn, label: `${collapseBtn.tagName}.${collapseBtn.className || ''}` };
+  function getCollapsePanelForHeader(header) {
+    const controlsId = header.getAttribute('aria-controls');
+    if (controlsId) {
+      const panel = document.getElementById(controlsId);
+      if (panel) return panel;
     }
-
-    // 2) Kırmızı kutudaki sağ ok (v) bölgesini koordinatla tara
-    for (const offset of [36, 56, 22, 80]) {
-      const x = Math.max(rect.left + 10, rect.right - offset);
-      const y = rect.top + rect.height / 2;
-      const hit = document.elementFromPoint(x, y);
-      if (hit && header.contains(hit)) {
-        const clickable =
-          hit.closest('button, [role="button"], [data-bs-toggle="collapse"], .accordion-button') || hit;
-        if (!isInfo(clickable)) {
-          if (typeof clickable.click === 'function') {
-            clickable.click();
-          } else {
-            dispatchRealClick(clickable);
-          }
-          return { el: clickable, label: `${clickable.tagName}.${clickable.className || ''} (pt-${offset})` };
-        }
+    const toggle = header.querySelector('[data-toggle="collapse"][data-target], [data-bs-toggle="collapse"][data-bs-target]');
+    const targetSel = toggle?.getAttribute('data-target') || toggle?.getAttribute('data-bs-target');
+    if (targetSel) {
+      try {
+        return document.querySelector(targetSel);
+      } catch {
+        return null;
       }
     }
+    return null;
+  }
 
-    // 3) Fallback: findExpandArrowTarget
+  function clickRightArrowOnHeader(header) {
+    header.scrollIntoView({ block: 'center', behavior: 'instant' });
+
+    // 1) TCDD Bootstrap 4: Özellikle .priceArea'yı saran data-toggle="collapse" div'i (Daha fazla bilgi modalını tetiklemez)
+    const priceToggle = Array.from(
+      header.querySelectorAll('[data-toggle="collapse"][data-target], [data-bs-toggle="collapse"][data-bs-target]')
+    ).find((el) => isElementVisible(el) && el.querySelector('.priceArea'));
+
+    if (priceToggle) {
+      priceToggle.click();
+      return { el: priceToggle, label: `${priceToggle.tagName}[data-toggle=collapse].price` };
+    }
+
+    // 2) Herhangi bir data-toggle="collapse" alt öğesi
+    const anyToggle = Array.from(
+      header.querySelectorAll('[data-toggle="collapse"], [data-bs-toggle="collapse"]')
+    ).find(isElementVisible);
+
+    if (anyToggle) {
+      anyToggle.click();
+      return { el: anyToggle, label: `${anyToggle.tagName}[data-toggle=collapse]` };
+    }
+
+    // 3) Doğrudan TCDD sefer butonu (id="gidis0btn")
+    if (header.matches('button[aria-controls^="collapse"], button[id^="gidis"]')) {
+      header.click();
+      return { el: header, label: `BUTTON#${header.id || 'collapse'}` };
+    }
+
+    // 4) Fallback: findExpandArrowTarget
     const target = findExpandArrowTarget(header);
     if (typeof target.click === 'function') {
       target.click();
@@ -883,6 +905,27 @@
       dispatchRealClick(target);
     }
     return { el: target, label: `${target.tagName}.${target.className || ''} (fallback)` };
+  }
+
+  function readTrainFromHeaderAndPanel(header, panel, context = {}) {
+    const headerText = collectCardTextWithOptions(header);
+    const panelText = panel ? collectCardTextWithOptions(panel) : '';
+    const combinedText = `${headerText}\n${panelText}`.trim();
+    const times = headerText.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g);
+    if (!times || times.length < 2) return null;
+
+    const cabins = parseCabinsFromText(panelText || combinedText);
+    return {
+      trainName: extractTrainName(combinedText),
+      fromStation: context.fromStation || '',
+      toStation: context.toStation || '',
+      travelDate: context.travelDate || '',
+      departureTime: times[0],
+      arrivalTime: times[1],
+      cabins,
+      isSoldOut: cabins.length === 0 || cabins.every((c) => c.availableSeats <= 0),
+      rawSnippet: combinedText.replace(/\s+/g, ' ').trim().slice(0, 260)
+    };
   }
 
   /**
@@ -931,11 +974,20 @@
       const alreadyRead = key && merged.get(key) && merged.get(key).cabins.length > 0;
       if (alreadyRead) continue;
 
-      const clickInfo = clickRightArrowOnHeader(header);
-      diagNotes.push(`tık:${clickInfo.label.slice(0, 35)}`);
+      const panel = getCollapsePanelForHeader(header);
+      const isAlreadyExpanded =
+        header.getAttribute('aria-expanded') === 'true' ||
+        (panel && (panel.classList.contains('show') || isElementVisible(panel)));
 
-      // Panelin DOM'a render olmasını 200ms aralıklarla en fazla 1800ms bekle
-      const waitDeadline = Date.now() + 1800;
+      if (!isAlreadyExpanded) {
+        const clickInfo = clickRightArrowOnHeader(header);
+        diagNotes.push(`tık:${clickInfo.label.slice(0, 35)}`);
+      } else {
+        diagNotes.push('zaten-açık');
+      }
+
+      // Panelin DOM'a render olmasını 200ms aralıklarla en fazla 2200ms bekle
+      const waitDeadline = Date.now() + 2200;
       let readThisRow = false;
       while (Date.now() < waitDeadline) {
         await sleep(200);
@@ -948,6 +1000,16 @@
           };
         }
 
+        const activePanel = panel || getCollapsePanelForHeader(header);
+        if (activePanel && (activePanel.classList.contains('show') || isElementVisible(activePanel))) {
+          const directTrain = readTrainFromHeaderAndPanel(header, activePanel, context);
+          if (directTrain && directTrain.cabins.length > 0) {
+            mergeTrainResults(merged, [directTrain]);
+            readThisRow = true;
+            break;
+          }
+        }
+
         const snapshot = readTripsFromDom(context);
         mergeTrainResults(merged, snapshot.trains);
         if (key && merged.get(key) && merged.get(key).cabins.length > 0) {
@@ -956,11 +1018,10 @@
         }
       }
 
-      // İlk tıklama açmadıysa header'ın kendisine ve parent'ına tıkla
+      // İlk tıklama açmadıysa doğrudan header butonunun kendisine tıkla
       if (!readThisRow) {
-        const altTarget = header.closest('button, [role="button"], .card-header') || header;
-        dispatchRealClick(altTarget);
-        await sleep(900);
+        header.click();
+        await sleep(1000);
         if (isCaptchaVisible()) {
           return {
             status: 'CAPTCHA_REQUIRED',
@@ -969,10 +1030,20 @@
             message: 'Cloudflare / güvenlik doğrulaması algılandı. Takip durduruldu.'
           };
         }
-        const snapshot = readTripsFromDom(context);
-        mergeTrainResults(merged, snapshot.trains);
-        if (key && merged.get(key) && merged.get(key).cabins.length > 0) {
-          readThisRow = true;
+        const activePanel = panel || getCollapsePanelForHeader(header);
+        if (activePanel) {
+          const directTrain = readTrainFromHeaderAndPanel(header, activePanel, context);
+          if (directTrain && directTrain.cabins.length > 0) {
+            mergeTrainResults(merged, [directTrain]);
+            readThisRow = true;
+          }
+        }
+        if (!readThisRow) {
+          const snapshot = readTripsFromDom(context);
+          mergeTrainResults(merged, snapshot.trains);
+          if (key && merged.get(key) && merged.get(key).cabins.length > 0) {
+            readThisRow = true;
+          }
         }
       }
 
