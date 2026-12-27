@@ -792,6 +792,66 @@
     return header;
   }
 
+  function collectExpandableHeaders() {
+    const headers = Array.from(document.querySelectorAll('button, [role="button"], .card-header, div')).filter(
+      (el) => {
+        if (!isElementVisible(el)) return false;
+        const rect = el.getBoundingClientRect();
+        // Gerçek bir sefer satırı yatayda geniş (> 450px) ve makul yükseklikte (60-260px) olur
+        if (rect.width < 420 || rect.height < 55 || rect.height > 280) return false;
+        const t = (el.innerText || '').trim();
+        if (t.length < 30 || t.length > 500) return false;
+        const hasTimes = (t.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || []).length >= 2;
+        if (!hasTimes) return false;
+        const lower = t.toLocaleLowerCase('tr-TR');
+        if (lower.includes('vagon tipini seçin')) return false;
+        // Dolu seferleri hiç açmaya çalışma
+        if (/\bdolu\b/.test(lower) && !/\([1-9]\d*\)/.test(lower)) return false;
+        const seatMatch = lower.match(/\((\d+)\)/);
+        return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && (lower.includes('bilet ücreti') || lower.includes('₺')));
+      }
+    );
+
+    return headers.filter((el) => !headers.some((other) => other !== el && el.contains(other)));
+  }
+
+  function clickRightArrowOnHeader(header) {
+    // 1) Satırı görünür alana getir
+    header.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const rect = header.getBoundingClientRect();
+
+    // 2) Önce kırmızı kutudaki sağ ok (v) koordinatındaki gerçek DOM elementini bul
+    const probeOffsets = [32, 48, 20];
+    for (const offset of probeOffsets) {
+      const x = Math.max(rect.left + 10, rect.right - offset);
+      const y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      if (hit && header.contains(hit)) {
+        const txt = (hit.innerText || '').toLocaleLowerCase('tr-TR');
+        if (!txt.includes('daha fazla bilgi')) {
+          const clickable = hit.closest('button, [role="button"], [data-bs-toggle="collapse"], .accordion-button') || hit;
+          console.log('[TCDD Bilet Takip] Sağ ok tıklanıyor (elementFromPoint):', clickable.tagName, clickable.className);
+          if (typeof clickable.click === 'function') {
+            clickable.click();
+          } else {
+            dispatchRealClick(clickable);
+          }
+          return clickable;
+        }
+      }
+    }
+
+    // 3) Fallback: findExpandArrowTarget
+    const target = findExpandArrowTarget(header);
+    console.log('[TCDD Bilet Takip] Sağ ok tıklanıyor (fallback):', target.tagName, target.className);
+    if (typeof target.click === 'function') {
+      target.click();
+    } else {
+      dispatchRealClick(target);
+    }
+    return target;
+  }
+
   /**
    * TCDD akordeon yapısında bir seferi açmak diğerini kapatabildiği için,
    * boş koltuk gösteren her satırı tek tek açıp o an açıkken kabinlerini okur ve birleştirir.
@@ -807,29 +867,21 @@
     }
 
     const merged = new Map();
-    const initial = readTripsFromDom(context);
+    let initial = readTripsFromDom(context);
     if (initial.status !== 'OK') return initial;
     mergeTrainResults(merged, initial.trains);
 
-    const headers = Array.from(document.querySelectorAll('button, [role="button"], .card-header, div')).filter(
-      (el) => {
-        if (!isElementVisible(el)) return false;
-        const t = (el.innerText || '').trim();
-        if (t.length < 30 || t.length > 400) return false;
-        const hasTimes = (t.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/g) || []).length >= 2;
-        if (!hasTimes) return false;
-        const lower = t.toLocaleLowerCase('tr-TR');
-        if (lower.includes('vagon tipini seçin')) return false;
-        // Dolu seferleri hiç açmaya çalışma
-        if (/\bdolu\b/.test(lower) && !/\([1-9]\d*\)/.test(lower)) return false;
-        const seatMatch = lower.match(/\((\d+)\)/);
-        return Boolean(seatMatch && parseInt(seatMatch[1], 10) > 0 && (lower.includes('bilet ücreti') || lower.includes('₺')));
-      }
-    );
+    let leafHeaders = collectExpandableHeaders();
+    // Sayfa yeni yüklendiyse kartların oturması için bir kez daha bekle
+    if (leafHeaders.length === 0 && !hasNoTripsMessage()) {
+      await sleep(800);
+      leafHeaders = collectExpandableHeaders();
+      initial = readTripsFromDom(context);
+      if (initial.status !== 'OK') return initial;
+      mergeTrainResults(merged, initial.trains);
+    }
 
-    const leafHeaders = headers.filter(
-      (el) => !headers.some((other) => other !== el && el.contains(other))
-    );
+    console.log(`[TCDD Bilet Takip] Genişletilecek sefer satırı sayısı: ${leafHeaders.length}`);
 
     for (const header of leafHeaders.slice(0, 15)) {
       if (isCaptchaVisible()) {
@@ -846,16 +898,10 @@
       const alreadyRead = key && merged.get(key) && merged.get(key).cabins.length > 0;
       if (alreadyRead) continue;
 
-      // "Daha fazla bilgi" butonunu atlayarak satırın en sağındaki aşağı ok (v) butonuna TEK kez tıkla
-      const clickTarget = findExpandArrowTarget(header);
-      if (typeof clickTarget.click === 'function') {
-        clickTarget.click();
-      } else {
-        dispatchRealClick(clickTarget);
-      }
+      const clickedEl = clickRightArrowOnHeader(header);
 
-      // Panelin DOM'a render olmasını 150ms aralıklarla en fazla 1500ms bekle
-      const waitDeadline = Date.now() + 1500;
+      // Panelin DOM'a render olmasını 200ms aralıklarla en fazla 1800ms bekle
+      const waitDeadline = Date.now() + 1800;
       let readThisRow = false;
       while (Date.now() < waitDeadline) {
         await sleep(200);
@@ -876,10 +922,10 @@
         }
       }
 
-      // İlk tıklama açmadıysa header'ın kendisine doğrudan tıkla
-      if (!readThisRow && clickTarget !== header) {
-        header.click();
-        await sleep(600);
+      // İlk tıklama açmadıysa dispatchRealClick ile tekrar dene (bazen Vue/Bootstrap pointerdown/mousedown bekler)
+      if (!readThisRow) {
+        dispatchRealClick(clickedEl);
+        await sleep(800);
         if (isCaptchaVisible()) {
           return {
             status: 'CAPTCHA_REQUIRED',
